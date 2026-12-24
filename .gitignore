@@ -1,0 +1,21 @@
+# Secrets and live data live in YTS_HOME, never here. Belt and braces:
+*client_secret*.json
+token*.json
+oauth_pending.json
+credentials*.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+.env
+.env.*
+screenshots/
+*.png
+*.jpg
+*-profile/
+studio.lock
+__pycache__/
+*.egg-info/
+.venv/
+dist/
+build/
