@@ -11,7 +11,7 @@ from fakes import CH, child_env, tmpdir
 from mcp import Client, StdioServerParameters
 from mcp.types import ToolAnnotations
 
-from youtube_studio_mcp.server import STUDIO_TOOLS
+from youtube_studio_mcp.server import FILE_TOOLS, STUDIO_TOOLS
 
 API_TOOLS = {
     'get_quota_status', 'list_videos', 'get_video_details', 'get_channel_analytics', 'get_video_analytics',
@@ -65,17 +65,18 @@ class StdioSmoke(unittest.TestCase):
                 return {t.name: t.annotations for t in (await cl.list_tools()).tools}
         return asyncio.run(run())
 
-    def test_studio_tools_appear_only_when_enabled(self) -> None:
+    def test_optional_tools_appear_only_when_enabled(self) -> None:
         self.assertEqual(set(self.tools()), API_TOOLS)
         self.assertEqual(set(self.tools(YTS_ENABLE_STUDIO='1')), API_TOOLS | set(STUDIO_TOOLS))
+        self.assertEqual(set(self.tools(YTS_ENABLE_EDITING='1')), API_TOOLS | set(FILE_TOOLS))
 
     def test_client_learns_which_tools_write_and_which_have_no_undo(self) -> None:
-        tools = self.tools(YTS_ENABLE_STUDIO='1')
+        tools = self.tools(YTS_ENABLE_STUDIO='1', YTS_ENABLE_EDITING='1')
         no_undo = {'set_video_visibility', 'rollback_video_metadata', 'studio_apply_editor_changes', 'upload_thumbnail',
                    'upload_caption', 'studio_upload_video'}
         self.assertEqual({n for n, a in tools.items() if a.destructive_hint}, no_undo)
         self.assertEqual({n for n, a in tools.items() if not a.read_only_hint}, no_undo | {
-            'update_video_metadata', 'set_video_chapters', 'create_playlist', 'add_video_to_playlist'})
+            'update_video_metadata', 'set_video_chapters', 'create_playlist', 'add_video_to_playlist', 'file_render', 'file_render_status'})
         self.assertFalse(tools['create_playlist'].idempotent_hint)
 
     @unittest.skipUnless(sys.platform == 'linux', 'reads /proc')

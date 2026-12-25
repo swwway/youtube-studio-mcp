@@ -75,6 +75,13 @@ class Transcript(unittest.TestCase):
         nxt = c.transcript('episodevid1', start=out['next_start'], max_chars=40)
         self.assertEqual(nxt['lines'][0], '0:09 начинаем разбор.')
 
+    def test_a_window_inside_a_phrase_begins_with_the_phrase(self) -> None:
+        c, fake = self.client()
+        fake.srt['c1'] = '1\n00:00:01,120 --> 00:00:07,480\nпароль девять\n\n2\n00:00:09,007 --> 00:00:12,000\nдальше\n'
+        self.assertEqual(c.transcript('episodevid1', start='0:03')['lines'], ['0:01 пароль девять', '0:09 дальше'])
+        self.assertEqual(c.transcript('episodevid1', start='0:07.480', precise=True)['lines'], ['0:00:09.007 - 0:00:12.000 дальше'])
+        self.assertEqual(c.transcript('episodevid1', end='0:09.007', precise=True)['lines'], ['0:00:01.120 - 0:00:07.480 пароль девять'])
+
     def test_uploaded_track_wins_over_auto(self) -> None:
         c, fake = self.client(tracks=[track('c1'), track('c2', kind='standard')])
         out = c.transcript('episodevid1')

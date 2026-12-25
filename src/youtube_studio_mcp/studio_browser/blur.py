@@ -7,8 +7,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from youtube_studio_mcp.core.seo import fmt_ts, parse_ts
-from youtube_studio_mcp.studio_browser.editor import SEL, _finish, _set_time, aria_seconds, open_editor
+from youtube_studio_mcp.core.seo import fmt_ts
+from youtube_studio_mcp.core.timing import fmt_ms, parse_ms
+from youtube_studio_mcp.studio_browser import preview
+from youtube_studio_mcp.studio_browser.editor import SEL, _finish, open_editor, set_label
+from youtube_studio_mcp.studio_browser.preview import TOL_MS, Clock
 from youtube_studio_mcp.studio_browser.session import StudioError, StudioSession
 
 PANEL = 'ytve-blur-editor-options-panel'
@@ -16,42 +19,16 @@ OVERLAY = 'ytve-blur-editor-preview-overlay-item'
 BSEL = {
     'custom': '#text-item-1:visible', 'add_more': f'{PANEL} #add-blur-icon-button', 'row': 'ytve-blur-row',
     'area': f'{OVERLAY} #surface.edit-overlay', 'times': f'{PANEL} ytcp-media-timestamp-input input:visible',
-    'busy': f'{PANEL} #time-spinner:visible', 'playhead': 'ytve-toolbar ytcp-media-timestamp-input input',
+    'busy': f'{PANEL} #time-spinner:visible',
     'rect': f'{PANEL} #shape-radio-button-rectangle', 'oval': f'{PANEL} #shape-radio-button-oval',
     'track': f'{PANEL} #track-type', 'fix': f'{PANEL} #fix-type',
 }
-# The preview scales with the window; in a small one the area cannot be made smaller than about a third of the frame.
-VIEWPORT = {'width': 1920, 'height': 1200}
 MAX_AREAS = 10
 FOLLOW_WAIT_S = 600
 MIN_PX = (14.0, 9.0)
 SLACK_PX = 5.0
-FRAMES_MAX = 8
-LENGTH_SLACK_S = 1.5
-
-FRAME_JS = '''() => {
-  const find = r => { for (const e of r.querySelectorAll('*')) {
-    if (e.tagName === 'VIDEO' && e.videoWidth && e.offsetWidth) return e;
-    if (e.shadowRoot) { const v = find(e.shadowRoot); if (v) return v; } } return null; };
-  const v = find(document); if (!v) return null;
-  const b = v.getBoundingClientRect(), k = Math.min(b.width / v.videoWidth, b.height / v.videoHeight);
-  const w = v.videoWidth * k, h = v.videoHeight * k;
-  return {x: b.x + (b.width - w) / 2, y: b.y + (b.height - h) / 2, width: w, height: h,
-          t: v.currentTime, length: v.duration, ready: v.readyState >= 2 && !v.seeking};
-}'''
-GRID_JS = '''f => {
-  const old = document.getElementById('mcp-grid'); if (old) old.remove();
-  if (!f) return;
-  const g = document.createElement('div'); g.id = 'mcp-grid';
-  g.style.cssText = `position:fixed;left:${f.x}px;top:${f.y}px;width:${f.width}px;height:${f.height}px;z-index:2147483647;pointer-events:none`;
-  for (let i = 0; i < 100; i += 10) for (const side of ['left', 'top']) {
-    const l = document.createElement('div');
-    l.style.cssText = `position:absolute;${side}:${i}%;` + (side === 'left' ? 'top:0;height:100%;border-left' : 'left:0;width:100%;border-top') +
-      ':1px solid rgba(255,0,80,.65);font:bold 10px sans-serif;color:#fff;text-shadow:0 0 2px #000,0 0 2px #000';
-    l.textContent = i; g.appendChild(l);
-  }
-  document.body.appendChild(g);
-}'''
+FRAMES_MAX = 24
+TRACK_START_WAIT_S = 6
 
 
 def plan_blurs(duration_s: int | None, blurs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -64,12 +41,13 @@ def plan_blurs(duration_s: int | None, blurs: list[dict[str, Any]]) -> list[dict
         x, y, w, h = (float(b[k]) for k in ('x', 'y', 'w', 'h'))
         if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > 100.01 or y + h > 100.01:
             raise ValueError(f'blur #{i}: x, y, w, h are percent of the frame and must stay inside 0..100')
-        start = parse_ts(b['start']) if b.get('start') else 0
-        end = parse_ts(b['end']) if b.get('end') else duration_s
-        if not 0 <= start < end <= duration_s:
-            raise ValueError(f'blur #{i}: {fmt_ts(start)}-{fmt_ts(end)} is outside 0:00-{fmt_ts(duration_s)} or empty')
-        out.append({'x': x, 'y': y, 'w': w, 'h': h, 'start_s': start, 'end_s': end, 'to_end': end == duration_s,
-                    'start': fmt_ts(start, True), 'end': fmt_ts(end, True), 'shape': b.get('shape') or 'rect', 'follow': bool(b.get('follow'))})
+        whole = duration_s * 1000
+        start = parse_ms(b['start']) if b.get('start') else 0
+        end = parse_ms(b['end']) if b.get('end') else whole
+        if not 0 <= start < end <= whole:
+            raise ValueError(f'blur #{i}: {fmt_ms(start)}-{fmt_ms(end)} is outside 0:00-{fmt_ts(duration_s)} or empty')
+        out.append({'x': x, 'y': y, 'w': w, 'h': h, 'start_ms': start, 'end_ms': end, 'to_end': end == whole,
+                    'start': fmt_ms(start), 'end': fmt_ms(end), 'shape': b.get('shape') or 'rect', 'follow': bool(b.get('follow'))})
     return out
 
 
@@ -92,24 +70,6 @@ def misfit(got: dict[str, float], want: tuple[float, float, float, float], under
              'bottom': got['y'] + got['height'] - want[3]}
     bad = {k: round(v, 1) for k, v in edges.items() if not -under <= v <= SLACK_PX}
     return f'px beyond the target per side: {bad}' if bad else None
-
-
-async def _frame(s: StudioSession) -> dict[str, Any]:
-    f = await s.page.evaluate(FRAME_JS)
-    if not f:
-        raise StudioError('no video preview in the editor — stopped before save')
-    return f
-
-
-async def _seek(s: StudioSession, sec: int, slack: int = 0) -> dict[str, Any]:
-    await _set_time(s, s.page.locator(BSEL['playhead']).first, sec, 'playhead', slack)
-    for _ in range(40):
-        f = await _frame(s)
-        if f['ready'] and abs(f['t'] - sec) < 1.5:
-            await s.page.wait_for_timeout(400)
-            return f
-        await s.page.wait_for_timeout(500)
-    raise StudioError(f'the preview did not reach {fmt_ts(sec)} in 20 s — stopped before save')
 
 
 async def _drag(s: StudioSession, start: tuple[float, float], end: tuple[float, float]) -> None:
@@ -158,31 +118,56 @@ async def _place(s: StudioSession, frame: dict[str, Any], b: dict[str, Any], wha
 
 
 async def _wait_tracking(s: StudioSession, what: str) -> None:
-    await s.page.wait_for_timeout(1_500)
+    """Following starts 1-2 s after the click: the time fields vanish, a spinner turns, then the fields come back."""
+    async def idle() -> bool:
+        return await s.page.locator(BSEL['times']).count() == 2 and not await s.page.locator(BSEL['busy']).count()
+
+    for _ in range(TRACK_START_WAIT_S * 5):
+        if not await idle():
+            break
+        await s.page.wait_for_timeout(200)
+    else:
+        s.note(f'{what}: no sign of following in {TRACK_START_WAIT_S} s')
     quiet = 0
     for _ in range(FOLLOW_WAIT_S):
-        idle = await s.page.locator(BSEL['times']).count() == 2 and not await s.page.locator(BSEL['busy']).count()
-        quiet = quiet + 1 if idle else 0
+        quiet = quiet + 1 if await idle() else 0
         if quiet >= 2:
             return
         await s.page.wait_for_timeout(1_000)
     raise StudioError(f'{what}: Studio did not finish following the object in {FOLLOW_WAIT_S} s — stopped before save')
 
 
+def blur_labels(clock: Clock, b: dict[str, Any]) -> tuple[int, int]:
+    """Labels that hide every frame shown between start and end."""
+    if b['start_ms'] >= clock.length_ms - clock.frame_ms:
+        raise StudioError(f'blur at {b["start"]}: the video ends at {fmt_ms(clock.length_ms)} — stopped before save')
+    a, z = clock.cover(b['start_ms'], min(b['end_ms'], clock.length_ms))
+    return a, clock.last_label if b['to_end'] else min(z, clock.last_label)
+
+
+def covered(clock: Clock, a: int, z: int) -> tuple[int, int]:
+    """Numbers of the first and the last hidden frame between the labels which Studio kept."""
+    return clock.first_frame(a), min(int((clock.moment(z) + TOL_MS) / clock.frame_ms), clock.frame_at(clock.length_ms) - 1)
+
+
+async def _labels(s: StudioSession, clock: Clock) -> list[int | None]:
+    times = s.page.locator(BSEL['times'])
+    return [clock.read(await times.nth(k).get_attribute('aria-label')) for k in (0, 1)]
+
+
 async def run_blurs(s: StudioSession, video_id: str, blurs: list[dict[str, Any]], mode: str, duration_s: int) -> dict[str, Any]:
-    await s.page.set_viewport_size(VIEWPORT)
-    st = await open_editor(s, video_id)
+    await s.page.set_viewport_size(preview.VIEWPORT)
+    st = await open_editor(s, video_id, 'blur')
     if st['state'] != 'ready':
         return st
-    await _seek(s, 0)
-    length = (await _frame(s)).get('length')
-    if not length or abs(length - duration_s) > LENGTH_SLACK_S:
-        raise StudioError(f'the video is {length} s long in the editor, the plan was made for {duration_s} s: times would '
-                          'land elsewhere — stopped before save, make a new plan')
-    shots = []
+    clock = await preview.read_clock(s)
+    preview.check_length(clock, duration_s)
+    await preview.bare(s)
+    shots, exact, check_at = [], [], []
     for i, b in enumerate(blurs, 1):
         what = f'blur #{i}'
-        await _seek(s, b['start_s'])
+        a, z = await preview.exact(s, clock, lambda b=b: blur_labels(clock, b))
+        await preview.go_to(s, clock, a)
         if i == 1:
             await s.click(SEL['blur'], 'Blur')
         else:
@@ -195,38 +180,56 @@ async def run_blurs(s: StudioSession, video_id: str, blurs: list[dict[str, Any]]
             raise StudioError(f'{what}: the timeline has {rows} blur row(s) — stopped before save')
         await _choose(s, BSEL['fix'], f'{what} fixed position')
         await _choose(s, BSEL[b['shape']], f'{what} {b["shape"]}')
-        await _place(s, await _frame(s), b, what)  # the open panel shrinks the preview: measure only now
+        await _place(s, await preview.frame(s), b, what)  # the open panel shrinks the preview: measure only now
+        slack = 2 if z == clock.last_label else 0
         if b['follow']:  # before the times: following resets them to the whole stretch where Studio sees the object
             await _choose(s, BSEL['track'], f'{what} follow the object')
             await _wait_tracking(s, what)
+            seen = await _labels(s, clock)
+            if None in seen or seen[0] > a or seen[1] < z - slack:
+                where = ' - '.join('?' if k is None else fmt_ms(clock.moment(k)) for k in seen)
+                raise StudioError(f'{what}: Studio follows the object only during {where}, the plan asks for {b["start"]} - {b["end"]}. '
+                                  'Outside of that stretch the object would stay visible: plan follow=true inside it and '
+                                  'fixed areas for the rest — stopped before save')
         times = s.page.locator(BSEL['times'])
-        cur_end = aria_seconds(await times.nth(1).get_attribute('aria-label')) or 0
-        order = [(0, b['start_s'], 'start'), (1, b['end_s'], 'end')]
-        for k, sec, name in reversed(order) if b['start_s'] >= cur_end else order:
-            shown = aria_seconds(await times.nth(k).get_attribute('aria-label'))
-            if shown != sec and not (name == 'end' and b['to_end'] and shown is not None and shown >= sec - 1):
-                await _set_time(s, times.nth(k), sec, f'{what} {name}', 1 if name == 'end' and b['to_end'] else 0)
-        got = [aria_seconds(await times.nth(k).get_attribute('aria-label')) for k in (0, 1)]
-        end_ok = got[1] is not None and b['end_s'] - (1 if b['to_end'] else 0) <= got[1] <= b['end_s']
-        if got[0] != b['start_s'] or not end_ok:
-            raise StudioError(f'{what}: Studio keeps {got[0]}-{got[1]} s, planned {b["start_s"]}-{b["end_s"]} s — stopped before save')
-        frame = await _seek(s, (b['start_s'] + b['end_s']) // 2)
-        if not b['follow'] and (problem := misfit(await _box(s.page.locator(BSEL['area']).last), target_box(frame, b))):
-            raise StudioError(f'{what}: the area moved after placing, {problem} — stopped before save')
-        shots.append(await s.screenshot(f'{video_id}-blur{i}'))
-    return await _finish(s, video_id, 'blur', mode) | {'blur_screenshots': shots}
+        order = [(0, a, 'start', 0), (1, z, 'end', slack)]
+        for k, label, name, less in reversed(order) if a >= ((await _labels(s, clock))[1] or 0) else order:
+            shown = clock.read(await times.nth(k).get_attribute('aria-label'))
+            if shown is None or not label - less <= shown <= label:
+                await set_label(s, times.nth(k), clock, label, f'{what} {name}', less)
+        got = await _labels(s, clock)
+        if None in got or got[0] != a or not z - slack <= got[1] <= z:
+            kept = '-'.join('?' if k is None else clock.text(k) for k in got)
+            raise StudioError(f'{what}: Studio keeps {kept}, planned {clock.text(a)}-{clock.text(z)} — stopped before save')
+        first, last = covered(clock, *got)
+        if (bare := covered(clock, a, z)[1] - last) > 0:
+            raise StudioError(f'{what}: Studio ends it at {fmt_ms(clock.frame_start(last + 1))}, the last {bare} frame(s) would stay open: '
+                              'cut them off as well — stopped before save')
+        for n in sorted({first, (first + last) // 2, last}):
+            frame = await preview.show(s, clock, n)
+            if not b['follow'] and (problem := misfit(await _box(s.page.locator(BSEL['area']).last), target_box(frame, b))):
+                raise StudioError(f'{what}: the area moved after placing, {problem} — stopped before save')
+            shots.append({'blur': i, 'at': fmt_ms(clock.frame_start(n)),
+                          'path': await s.screenshot(f'{video_id}-blur{i}-{n}', clip=preview.clip_of(frame))})
+        exact.append({'first_hidden_frame': fmt_ms(clock.frame_start(first)), 'last_hidden_frame': fmt_ms(clock.frame_start(last))})
+        check_at += [fmt_ms(clock.frame_start(n)) for n in (first - 1, first, last, last + 1)
+                     if 0 <= n < clock.frame_at(clock.length_ms)]
+    return await _finish(s, video_id, 'blur', mode) | {'clock': clock.describe(), 'blurs_exact': exact, 'check_at': check_at,
+                                                       'blur_screenshots': shots}
 
 
 async def run_frames(s: StudioSession, video_id: str, at: list[int], grid: bool) -> dict[str, Any]:
-    await s.page.set_viewport_size(VIEWPORT)
-    st = await open_editor(s, video_id)
+    await s.page.set_viewport_size(preview.VIEWPORT)
+    st = await open_editor(s, video_id, 'blur')
     if st['state'] != 'ready':
         return st
+    clock = await preview.read_clock(s, fine=False)
+    await preview.bare(s)
     frames = []
-    for sec in at:
-        f = await _seek(s, sec)
+    for ms in at:
+        f = await preview.show(s, clock, clock.frame_at(ms))
         await s.page.mouse.move(5, 5)
-        await s.page.evaluate(GRID_JS, f if grid else None)
-        clip = {k: f[k] for k in ('x', 'y', 'width', 'height')}
-        frames.append({'at': fmt_ts(sec, True), 'path': await s.screenshot(f'{video_id}-frame-{sec}', clip=clip)})
-    return {'state': 'ready', 'frames': frames}
+        await s.page.evaluate(preview.GRID_JS, f if grid else None)
+        frames.append({'at': fmt_ms(ms), 'frame_shown_from': fmt_ms(clock.frame_start(f['n'])),
+                       'path': await s.screenshot(f'{video_id}-frame-{round(clock.frame_start(f["n"]))}', clip=preview.clip_of(f))})
+    return {'state': 'ready', 'clock': clock.describe(), 'frames': frames}

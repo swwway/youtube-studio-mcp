@@ -7,7 +7,8 @@ MCP server (stdio, Python) for one YouTube channel. Public repository, MIT.
 - `src/youtube_studio_mcp/server.py` — tool definitions; `cli.py` — `serve`, `auth-init`, `auth-finish`, `status`, `whoami`
 - `core/` — config, policy gate, SQLite store, chapters and SEO rules (no network)
 - `api_layer/` — OAuth and the YouTube Data / Analytics client
-- `studio_browser/` — optional Studio Editor layer over CDP
+- `studio_browser/` — optional Studio Editor layer over CDP; `preview.py` measures the clock of a video, `find.py` finds moments
+- `media/` — optional editing of local files with ffmpeg: `probe`, `moments`, `render` (plan and command), `job` (its own process)
 - `tests/` — offline, on a fake API; `tests/live_readonly.py` is manual and needs your own channel
 
 ## Check
@@ -26,5 +27,10 @@ MCP server (stdio, Python) for one YouTube channel. Public repository, MIT.
   undone: not after a refusal, a Studio save, or a request that changed neither text nor visibility.
 - A rollback takes a `snapshot_id` and nothing else. «Undo the last edit of this video» would guess, and a wrong guess
   reopens a hidden video.
+- Times of an edit are integers in ms (`core/timing.py`); they become frames in one place, by the measured clock of the video
+  (`preview.Clock`) or the output grid (`media/render.py`). Never by a constant frame rate or a Studio label taken at its word.
+- A blur may cover a frame too many, never one too few. A cut removes exactly the frames it names.
+- Tool arguments forbid unknown fields: a misspelled `end` must be an error, not a blur to the end of the video.
+- File tools never write over a file and never read or write in `YTS_HOME`, except their screenshots and render jobs.
 - Studio steps verify each field and stop before Save on any difference. `rehearse` never saves.
 - No tokens, channel IDs, real video IDs or Studio screenshots in the repository, tests included.

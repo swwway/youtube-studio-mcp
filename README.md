@@ -1,7 +1,8 @@
 # youtube-studio-mcp
 
 An MCP server that lets Claude (or any MCP client) look after **one** YouTube channel: read analytics, fix titles and
-descriptions, write chapters, add captions and thumbnails, manage playlists.
+descriptions, write chapters, add captions and thumbnails, manage playlists. Optionally it also edits: video files on your disk
+(ffmpeg) and published videos (Studio Editor), with cuts and blurs that stand on the exact frame.
 
 It is built around one worry: an agent should not be able to publish, delete or wreck a video by accident.
 
@@ -57,10 +58,17 @@ Other MCP clients: command `youtube-studio-mcp`, argument `serve`, transport std
 
 Most edit tools take `dry_run=true` and show what would change.
 
+### Optional: editing video files
+
+With `YTS_ENABLE_EDITING=1` and `ffmpeg` installed the server adds four tools: `file_inspect`, `file_find_moments`, `file_render`
+and `file_render_status`. They join clips, cut parts out, blur areas (also along a path), put words and music on, and write a new
+`.mp4`; the source is never changed. Times are given to the millisecond, and the answer names the exact frames. See
+[docs/EDITING.md](docs/EDITING.md).
+
 ### Optional: Studio Editor in your own Chrome
 
 Trimming, cutting, blurring, end screens and info cards have no public API. With `YTS_ENABLE_STUDIO=1` the server adds
-eight more tools that do this in YouTube Studio, in a Chrome you started and signed in to yourself.
+nine more tools that do this in YouTube Studio, in a Chrome you started and signed in to yourself.
 **This layer is off by default. It automates the Studio web page, which YouTube's Terms of Service may not allow, and it
 can break whenever Studio changes.** Read [docs/STUDIO.md](docs/STUDIO.md) before turning it on.
 
@@ -74,6 +82,7 @@ can break whenever Studio changes.** Read [docs/STUDIO.md](docs/STUDIO.md) befor
 | `YTS_DAILY_QUOTA` | `10000` | Daily Data API budget in units |
 | `YTS_ALLOW_PUBLIC_LONGFORM` | off | `1` lets videos over 3 minutes go public, still with a preview and a confirmation |
 | `YTS_ENABLE_STUDIO` | off | `1` adds the Studio Editor tools |
+| `YTS_ENABLE_EDITING` | off | `1` adds the tools for local video files. Needs `ffmpeg` |
 | `YTS_CDP_ENDPOINT` | `http://127.0.0.1:9222` | Chrome's debugging address for the Studio tools. Loopback only |
 
 ## What stays on your machine
@@ -94,7 +103,8 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 .venv/bin/python -m unittest discover -s tests
 ```
 
-They run offline against a fake YouTube API. No Google account is needed.
+They run offline against a fake YouTube API. No Google account is needed. The tests of file editing need `ffmpeg` and are skipped
+without it.
 
 ## License
 

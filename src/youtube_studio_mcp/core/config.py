@@ -24,6 +24,7 @@ class Config:
     oauth_app_mode: str  # 'testing' (refresh token lives 7 days) | 'production'
     daily_quota: int
     studio_enabled: bool = False
+    editing_enabled: bool = False
     allow_public_longform: bool = False
 
     @property
@@ -85,5 +86,6 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         oauth_app_mode=mode,
         daily_quota=int(quota),
         studio_enabled=_flag(env, 'YTS_ENABLE_STUDIO'),
+        editing_enabled=_flag(env, 'YTS_ENABLE_EDITING'),
         allow_public_longform=_flag(env, 'YTS_ALLOW_PUBLIC_LONGFORM'),
     )

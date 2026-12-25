@@ -211,6 +211,11 @@ class Store:
         return {'token': token, 'video_id': row['video_id'], 'action': row['action'],
                 'params': json.loads(row['params']), 'rehearsed': row['rehearsed_at'] is not None}
 
+    def last_applied(self, video_id: str, action: str) -> dict[str, Any] | None:
+        row = self.db.execute('SELECT params FROM previews WHERE video_id = ? AND action = ? AND used_at IS NOT NULL '
+                              'ORDER BY used_at DESC LIMIT 1', (video_id, action)).fetchone()
+        return json.loads(row['params']) if row else None
+
     def mark_rehearsed(self, token: str) -> None:
         self.db.execute('UPDATE previews SET rehearsed_at = ? WHERE token = ?', (time.time(), token))
 

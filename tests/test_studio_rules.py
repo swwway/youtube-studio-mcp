@@ -6,7 +6,7 @@ import unittest
 
 from fakes import make_client, video
 
-from youtube_studio_mcp.core.seo import audit, replace_chapters, shift_chapters, validate_chapters
+from youtube_studio_mcp.core.seo import audit, extract_chapters, replace_chapters, shift_chapters, validate_chapters
 from youtube_studio_mcp.core.studio_rules import card_target_problem, editor_checks
 from youtube_studio_mcp.studio_browser.session import parse_features
 
@@ -37,6 +37,23 @@ class ShiftChapters(unittest.TestCase):
     def test_two_cuts(self) -> None:
         new, _ = shift_chapters([(0, 'A'), (100, 'B'), (500, 'C'), (900, 'D')], [(50, 70), (400, 450)], 1000)
         self.assertEqual(new, [(0, 'A'), (80, 'B'), (430, 'C'), (830, 'D')])
+
+
+class FindChapters(unittest.TestCase):
+    LIST = '0:00 Intro\n1:30 Topic\n15:00 End'
+
+    def test_a_time_in_the_text_is_not_a_chapter(self) -> None:
+        for text in (f'19:00 the stream starts\n\n{self.LIST}', f'{self.LIST}\n\n19:00 the stream starts', f'{self.LIST}\nLinks:\n20:00 on Fridays'):
+            with self.subTest(text):
+                self.assertEqual([s for s, _ in extract_chapters(text)], [0, 90, 900])
+        kept = replace_chapters(f'{self.LIST}\n\n19:00 the stream starts', [(0, 'New')], 1000)
+        self.assertIn('19:00 the stream starts', kept)
+        self.assertNotIn('Topic', kept)
+
+    def test_lists_that_break_a_rule_are_still_lists(self) -> None:
+        self.assertEqual(len(extract_chapters('0:05 A\n1:00 B\n2:00 C')), 3)
+        self.assertEqual(len(extract_chapters('0:00 A\n\n1:00 B\n\n2:00 C')), 3)
+        self.assertEqual(extract_chapters('4:99 is not a time\n0:00 A\n1:00 B\n2:00 C'), [(0, 'A'), (60, 'B'), (120, 'C')])
 
 
 class EditorChecks(unittest.TestCase):

@@ -103,11 +103,12 @@ class StudioSession:
             raise NeedsHuman(f'verification page ({hit.group(0)[:60]}): stopped, nothing retried. '
                              'Look at that Chrome by hand')
 
-    async def click(self, target: Any, what: str, *, allow_save: bool = False) -> None:
-        """Only the confirmed save step may press what looks like Save (`allow_save`)."""
+    async def click(self, target: Any, what: str, *, allow_save: bool = False, content: bool = False) -> None:
+        """Only the confirmed save step may press what looks like Save (`allow_save`). content: an item found by its exact
+        title, such as a video «How to save money»: its words are not a button's."""
         loc = self.page.locator(target).first if isinstance(target, str) else target
         if not allow_save:
-            text = (await loc.inner_text(timeout=5_000) or '').strip()
+            text = '' if content else (await loc.inner_text(timeout=5_000) or '').strip()
             label = ' '.join([await loc.get_attribute('id') or '', await loc.get_attribute('aria-label') or '',
                               text if len(text) <= 30 else ''])  # long text = a list item (video title), not a button
             if SAVE_LIKE.search(label) or (isinstance(target, str) and SAVE_LIKE.search(target)):

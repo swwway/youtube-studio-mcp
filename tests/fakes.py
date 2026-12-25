@@ -207,3 +207,50 @@ def make_client(videos: list[dict[str, Any]], *, channel_cfg: str | None = CH, t
     store = Store(cfg.db_path, quota)
     fake = FakeYouTube(videos, token_channel, playlists)
     return YouTubeClient(cfg, store, PolicyGate(cfg.channel_id, cfg.allow_public_longform), youtube=fake, analytics=FakeAnalytics()), fake
+
+
+class FakeTime:
+    """The time field and the preview of Studio Editor as measured on live videos: the last pair counts frames of the real rate,
+    a video under 10 min has room for one digit of minutes, the moment behind a label may be later than label / fps."""
+
+    def __init__(self, fps: int = 25, length_ms: float = 90_000, shift: Any = lambda k: 0.0, rate: float | None = None):
+        self.fps, self.length_ms, self.shift, self.rate = fps, length_ms, shift, rate or fps
+        self.parts = 4 if length_ms >= 3_600_000 else 3 if length_ms >= 60_000 else 2
+        self.label, self.t = 0, 0.0
+        self.last = int(length_ms * self.rate / 1000 + 0.01)
+
+    def moment(self, label: int) -> float:
+        return label * 1000 / self.rate + self.shift(label) if label else 0.0
+
+    def parse(self, text: str) -> int | None:
+        text = text[:7] if self.length_ms < 600_000 else text
+        numbers = [int(x) for x in text.split(':')]
+        if len(numbers) != self.parts:
+            return None  # the wrong format: nothing that could be read back
+        h, m, s, f = ([0, 0] + numbers)[-4:]
+        label = min((h * 3600 + m * 60 + s) * self.fps + f, self.last)
+        if f >= self.fps:  # no such frame: Studio goes by plain time and shows the label it finds there
+            while label and self.moment(label) > (h * 3600 + m * 60 + s) * 1000 + f * 1000 / self.rate + 0.01:
+                label -= 1
+        return label
+
+    def aria(self, label: int) -> str:
+        s, f = divmod(label, self.fps)
+        h, m, s = s // 3600, s // 60 % 60, s % 60
+        return {4: f' {h} часов {m} минут', 3: f' {m} минут', 2: ''}[self.parts] + f' {s} секунд {f} кадров'
+
+    def type(self, text: str) -> None:
+        if (label := self.parse(text)) is not None:
+            self.label, self.t = label, (self.moment(label) + 500 / self.rate) / 1000
+
+    def evaluate(self, js: str, *args: Any) -> Any:
+        from youtube_studio_mcp.studio_browser import preview
+        if js == preview.SEEK_JS:
+            self.t = args[0]
+            return self.t
+        if js == preview.FRAME_JS:
+            return {'x': 1000.0, 'y': 100.0, 'width': 700.0, 'height': 400.0, 't': self.t, 'length': self.length_ms / 1000, 'ready': True}
+        return None
+
+    def frames(self) -> list[float]:
+        return [n * 1000 / self.rate for n in range(int(self.length_ms * self.rate / 1000))]

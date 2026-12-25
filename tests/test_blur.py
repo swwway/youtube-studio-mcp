@@ -3,13 +3,14 @@ that times are set after following, and that any mismatch stops before Save."""
 from __future__ import annotations
 
 import asyncio
+import math
 import unittest
 from unittest.mock import patch
 
-from fakes import call_tool, make_client, video
+from fakes import FakeTime, call_tool, make_client, video
 from mcp.server.mcpserver.exceptions import ToolError
 
-from youtube_studio_mcp.studio_browser import blur, editor
+from youtube_studio_mcp.studio_browser import blur, editor, preview
 from youtube_studio_mcp.studio_browser.blur import BSEL, misfit, plan_blurs, run_blurs, target_box
 from youtube_studio_mcp.studio_browser.session import StudioError
 
@@ -35,6 +36,9 @@ class Loc:
 
     async def count(self):
         p = self.page
+        if self.sel == BSEL['times'] and p.tracking:  # following: the fields are away for a while
+            p.tracking -= 1
+            return 0
         return {BSEL['row']: len(p.areas), BSEL['times']: 2, BSEL['busy']: 0, editor.SEL['open_dialog']: 0}.get(self.sel, 1)
 
     async def evaluate(self, js):
@@ -48,8 +52,7 @@ class Loc:
         p = self.page
         if name == 'aria-checked':
             return str(self.sel in p.checked or (self.sel == editor.SEL['len_dialog_box'] and p.ticked)).lower()
-        sec = p.playhead if self.sel == BSEL['playhead'] else p.areas[-1]['t'][self.i]
-        return f' {sec // 60} минут {sec % 60} секунд 0 кадров'
+        return p.time.aria(p.time.label if self.sel == preview.PLAYHEAD else p.areas[-1]['t'][self.i])
 
     async def bounding_box(self):
         x0, y0, x1, y1 = self.page.areas[-1]['box']
@@ -84,10 +87,11 @@ class Mouse:
 
 
 class Page:
-    def __init__(self, stuck=False, duration=90, seen_until=None, drift=False):
-        self.stuck, self.duration, self.drift = stuck, duration, drift
-        self.seen_until = duration - 1 if seen_until is None else seen_until
-        self.areas, self.checked, self.playhead = [], set(), 0
+    def __init__(self, stuck=False, duration=90, seen=None, drift=False, time=None, tracks=3):
+        self.stuck, self.drift, self.tracks, self.tracking = stuck, drift, tracks, 0
+        self.time = time or FakeTime(25, duration * 1000)
+        self.seen = [x * self.time.fps for x in seen] if seen else [0, self.time.last]
+        self.areas, self.checked = [], set()
         self.mouse = Mouse(self)
         self.ticked = self.save_disabled = False
         self.body = ''
@@ -108,7 +112,10 @@ class Page:
         return self.body
 
     async def evaluate(self, js, *a):
-        return FRAME | {'t': self.playhead, 'length': self.duration, 'ready': True}
+        return self.time.evaluate(js, *a)
+
+    async def add_style_tag(self, **kw):
+        pass
 
 
 class Session:
@@ -121,27 +128,26 @@ class Session:
     async def goto(self, url):
         pass
 
-    async def click(self, target, what, *, allow_save=False):
+    async def click(self, target, what, *, allow_save=False, content=False):
         sel = target if isinstance(target, str) else target.sel
         self.note(what)
         self.saved |= allow_save
         p = self.page
         p.ticked |= sel == editor.SEL['len_dialog_box']
         if sel == BSEL['custom']:
-            p.areas.append({'box': [1050.0, 150.0, 1200.0, 235.0], 't': [0, p.duration - 1]})
+            p.areas.append({'box': [1050.0, 150.0, 1200.0, 235.0], 't': [0, p.time.last]})
         for pair in (('rect', 'oval'), ('track', 'fix')):
             if sel in (BSEL[pair[0]], BSEL[pair[1]]):
                 p.checked = p.checked - {BSEL[x] for x in pair} | {sel}
         if sel == BSEL['track']:
-            p.areas[-1]['t'] = [0, p.seen_until]
+            p.areas[-1]['t'], p.tracking = list(p.seen), p.tracks
 
     async def type_text(self, loc, text, what):
-        m, s, _ = (int(x) for x in text.split(':'))
-        if loc.sel == BSEL['playhead']:
-            self.page.playhead = m * 60 + s
-        else:
-            t, sec = self.page.areas[-1]['t'], m * 60 + s
-            t[loc.i] = 0 if loc.i == 0 and sec >= t[1] else sec
+        if loc.sel == preview.PLAYHEAD:
+            self.page.time.type(text)
+        elif (label := self.page.time.parse(text)) is not None:
+            t = self.page.areas[-1]['t']
+            t[loc.i] = 0 if loc.i == 0 and label >= t[1] else label
             if loc.i == 1 and self.page.drift:
                 t[0] = 0
         self.note(what)
@@ -150,15 +156,21 @@ class Session:
         return tag
 
 
-def run(blurs, mode='rehearse', **page):
-    s = Session(Page(**page))
-    return s, asyncio.run(run_blurs(s, 'episodevid1', plan_blurs(90, blurs), mode, 90))
+def run(blurs, mode='rehearse', duration=90, **page):
+    s = Session(Page(duration=duration, **page))
+    return s, asyncio.run(run_blurs(s, 'episodevid1', plan_blurs(duration, blurs), mode, duration))
+
+
+def hidden(time, label_a, label_z, follow=False):
+    """What Studio hides, by the rule read from saved videos."""
+    lo, hi = time.moment(label_a) - (1000 / time.rate if follow else 0), time.moment(label_z)
+    return [t for t in time.frames() if lo - 0.01 <= t <= hi + 0.01]
 
 
 class Plan(unittest.TestCase):
     def test_defaults_cover_the_whole_video(self):
         p = plan_blurs(90, [area()])[0]
-        self.assertEqual((p['start_s'], p['end_s'], p['to_end'], p['shape'], p['follow']), (0, 90, True, 'rect', False))
+        self.assertEqual((p['start_ms'], p['end_ms'], p['to_end'], p['shape'], p['follow']), (0, 90000, True, 'rect', False))
 
     def test_bad_areas_are_refused(self):
         for bad in (area(x=90), area(y=95), area(w=0), area(x=-1), area(start='0:40', end='0:20'), area(end='2:00')):
@@ -189,24 +201,70 @@ class Run(unittest.TestCase):
         s, out = run([area(start='0:20', end='0:40'), area(x=5, y=5, start='0:50', end='1:10', shape='oval')])
         self.assertIs(out['saved'], False)
         self.assertFalse(s.saved)
-        self.assertEqual([a['t'] for a in s.page.areas], [[20, 40], [50, 70]])
+        self.assertEqual([a['t'] for a in s.page.areas], [[500, 999], [1250, 1749]])
+        self.assertEqual(out['blurs_exact'][0], {'first_hidden_frame': '0:00:20.000', 'last_hidden_frame': '0:00:39.960'})
+        self.assertEqual(out['check_at'][:4], ['0:00:19.960', '0:00:20.000', '0:00:39.960', '0:00:40.000'])
         for a, want in zip(s.page.areas, ((1350, 300, 1490, 340), (1035, 120, 1175, 160))):
             for got, exp in zip(a['box'], want):
                 self.assertAlmostEqual(got, exp, delta=1.5)
-        self.assertEqual(len(out['blur_screenshots']), 2)
+        self.assertEqual([(x['blur'], x['at']) for x in out['blur_screenshots']][:3],
+                         [(1, '0:00:20.000'), (1, '0:00:29.960'), (1, '0:00:39.960')])
+
+    def test_every_frame_of_the_plan_is_hidden_and_hardly_more(self):
+        """The rates and the shifts that live videos have, 29.97 included; times that do not stand on a frame too."""
+        for time in (FakeTime(25), FakeTime(30, shift=lambda k: 33 - k * 0.007), FakeTime(30, rate=30000 / 1001), FakeTime(60, 90_016),
+                     FakeTime(30, shift=lambda k: 30 + 6 * math.sin(k / 300))):
+            for start, end in (('0:20', '0:40'), ('0:20.280', '0:40.480'), ('0:00', '0:05.017'), ('0:33.333', '0:33.367')):
+                for follow in (False, True):
+                    s, out = run([area(start=start, end=end, follow=follow)], time=time)
+                    got = hidden(time, *s.page.areas[0]['t'], follow)
+                    lo, hi = (blur.parse_ms(x) for x in (start, end))
+                    step = 1000 / time.rate
+                    need = [t for t in time.frames() if t + step > lo + 1.5 and t < hi - 1.5]
+                    with self.subTest(fps=time.rate, start=start, end=end, follow=follow):
+                        self.assertLessEqual(set(need), set(got))
+                        self.assertLessEqual(len(got) - len(need), 3 if follow else 2)
+                        if not follow:
+                            self.assertEqual(out['blurs_exact'][0], {'first_hidden_frame': preview.fmt_ms(got[0]),
+                                                                     'last_hidden_frame': preview.fmt_ms(got[-1])})
+
+    def test_blur_to_the_end_tells_what_studio_really_kept(self):
+        """The end field stops one or two labels before the end; one short still hides the last frame, two short do not."""
+        for rate, short, end in ((25, 0, None), (25, 1, None), (25, 2, None), (25, 2, '0:59:59.990'), (30000 / 1001, 1, None)):
+            time = FakeTime(round(rate), 3_600_000, rate=rate)
+            time.last -= short
+            s = Session(Page(time=time))
+            work = run_blurs(s, 'episodevid1', plan_blurs(3600, [area(start='0:20') | ({'end': end} if end else {})]), 'apply', 3600)
+            with self.subTest(rate=rate, short=short, end=end):
+                if short == 2:
+                    with self.assertRaisesRegex(StudioError, '(the last 1 frame.* stay open|Studio shows 0:59:59:23).*stopped before save'):
+                        asyncio.run(work)
+                    self.assertFalse(s.saved)
+                else:
+                    asyncio.run(work)
+                    self.assertEqual(hidden(time, *s.page.areas[0]['t'])[-1], time.frames()[-1])
 
     def test_following_does_not_lose_the_times(self):
         s, _ = run([area(start='0:50', end='1:10', follow=True)])
-        self.assertEqual(s.page.areas[0]['t'], [50, 70])
+        self.assertEqual(s.page.areas[0]['t'], [1250, 1749])
         self.assertIn(BSEL['track'], s.page.checked)
 
-    def test_object_lost_before_the_planned_start(self):
-        s, _ = run([area(start='0:50', end='1:10', follow=True)], seen_until=30)
-        self.assertEqual(s.page.areas[0]['t'], [50, 70])
+    def test_object_followed_for_a_shorter_time_than_planned_stops(self):
+        """Outside of the stretch where Studio sees the object nothing would hide it."""
+        for seen in ((0, 30), (0, 60), (55, 89)):
+            s = Session(Page(seen=seen))
+            with self.subTest(seen), self.assertRaisesRegex(StudioError, 'only during .* — stopped before save'):
+                asyncio.run(run_blurs(s, 'episodevid1', plan_blurs(90, [area(start='0:50', end='1:10', follow=True)]), 'apply', 90))
+            self.assertFalse(s.saved)
+
+    def test_fields_that_vanish_late_are_awaited(self):
+        s = Session(Page(tracks=40))
+        asyncio.run(blur._wait_tracking(s, 'blur'))
+        self.assertEqual(s.page.tracking, 0)
 
     def test_time_that_drifts_after_typing_stops_before_save(self):
         s = Session(Page(drift=True))
-        with self.assertRaisesRegex(StudioError, 'Studio keeps 0-40 s'):
+        with self.assertRaisesRegex(StudioError, 'Studio keeps 0:00:00-0:39:24, planned 0:20:00-0:39:24'):
             asyncio.run(run_blurs(s, 'episodevid1', plan_blurs(90, [area(start='0:20', end='0:40')]), 'apply', 90))
         self.assertFalse(s.saved)
 
@@ -242,7 +300,7 @@ class SaveGuards(unittest.TestCase):
         self.assertEqual(asyncio.run(editor._save(s))['saved'], None)
 
     def test_reopened_editor_is_the_proof(self):
-        async def ready(s, vid):
+        async def ready(s, vid, tool):
             return {'state': 'ready'}
 
         async def read(s):
@@ -269,7 +327,7 @@ class PlanTool(unittest.TestCase):
         c, _ = make_client([video('episodevid1', 'PT1M30S')])
         mcp_server.init(c.cfg, c)
         plan = mcp_server.studio_blur_plan('episodevid1', [mcp_server.BlurIn(**area())])
-        self.assertEqual(plan['blurs'][0]['end_s'], 90)
+        self.assertEqual(plan['blurs'][0]['end_ms'], 90000)
         for rehearsal, opens in ((None, False), ({'state': 'processing'}, False), ({'saved': False}, True)):
             async def run_blurs(*args):
                 return dict(rehearsal)
@@ -302,7 +360,7 @@ class PlanTool(unittest.TestCase):
         token = plan.structured_content['preview_token']
         c.store.mark_rehearsed(token)
 
-        async def run_cuts(s, vid, cuts, mode):
+        async def run_cuts(s, vid, cuts, mode, duration_s):
             return {'state': 'processing'}
         with patch.object(mcp_server, '_studio', studio), patch.object(mcp_server, 'run_cuts', run_cuts):
             out = call_tool('studio_apply_editor_changes', {'preview_token': token, 'mode': 'apply', 'confirm': True})
@@ -327,6 +385,7 @@ class PlanTool(unittest.TestCase):
                     out = call_tool('studio_apply_editor_changes', {'preview_token': token, 'mode': 'apply', 'confirm': True})
                 self.assertEqual(out.is_error, breaks)
                 if not breaks:
+                    self.assertEqual(out.structured_content.pop('verify')[:33], 'a blur does not change the length')
                     self.assertEqual(out.structured_content, {'saved': True, 'video_id': 'episodevid1'})
                 self.assertEqual(c.video_details('episodevid1')['duration_s'], 89)
                 self.assertEqual(c.store.list_snapshots(c.cfg.channel_id), [])

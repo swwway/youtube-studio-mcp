@@ -14,6 +14,7 @@ TITLE_MAX = 100
 DESCRIPTION_MAX_BYTES = 5000
 TAGS_MAX_CHARS = 500
 CHAPTER_MIN_S = 10
+CHAPTERS_MIN = 3
 
 
 def parse_duration(iso: str | None) -> int | None:
@@ -42,13 +43,39 @@ def fmt_ts(sec: int, force_hours: bool = False) -> str:
     return f'{h}:{m:02d}:{s:02d}' if h or force_hours else f'{m}:{s:02d}'
 
 
-def extract_chapters(description: str) -> list[tuple[int, str]]:
-    out = []
-    for line in (description or '').splitlines():
-        m = CHAPTER_LINE.match(line)
-        if m:
-            out.append((parse_ts(m.group(1)), m.group(2)))
+def _chapter(line: str) -> tuple[int, str] | None:
+    m = CHAPTER_LINE.match(line)
+    try:
+        return (parse_ts(m.group(1)), m.group(2)) if m else None
+    except ValueError:  # «4:99 ...»
+        return None
+
+
+def chapter_lines(lines: list[str]) -> dict[int, tuple[int, str]]:
+    """Line number -> chapter. A lone «19:00 the stream starts» is not one: a list starts at 0:00 or has 3 lines or more.
+    Text ends a list; an empty line ends it too, unless every chapter stands apart."""
+    sections: list[list[list[int]]] = [[[]]]
+    found = {i: c for i, c in enumerate(map(_chapter, lines)) if c}
+    for i, line in enumerate(lines):
+        if i in found:
+            sections[-1][-1].append(i)
+        elif line.strip():
+            sections.append([[]])
+        elif sections[-1][-1]:
+            sections[-1].append([])
+    out: dict[int, tuple[int, str]] = {}
+    for section in sections:
+        groups = [g for g in section if g]
+        if len(groups) >= CHAPTERS_MIN and all(len(g) == 1 for g in groups):
+            groups = [[g[0] for g in groups]]
+        for g in groups:
+            if len(g) >= CHAPTERS_MIN or found[g[0]][0] == 0:
+                out |= {i: found[i] for i in g}
     return out
+
+
+def extract_chapters(description: str) -> list[tuple[int, str]]:
+    return list(chapter_lines((description or '').splitlines()).values())
 
 
 SRT_TIME = re.compile(r'(\d+):(\d\d):(\d\d)[,.](\d{1,3})\s*-->\s*(\d+):(\d\d):(\d\d)[,.](\d{1,3})')
@@ -98,13 +125,13 @@ def validate_chapters(chapters: list[tuple[int, str]], duration_s: int | None) -
     return errs
 
 
-def shift_chapters(chapters: list[tuple[int, str]], cuts: list[tuple[int, int]],
+def shift_chapters(chapters: list[tuple[int, str]], cuts: list[tuple[float, float]],
                    duration_s: int) -> tuple[list[tuple[int, str]], list[str]]:
     """Chapter times after Studio removed the cuts [start, end): YouTube does not move description timestamps.
     A chapter left shorter than 10 s is dropped and its seconds join the chapter before it; the first chapter keeps
     0:00. Returns (chapters, dropped titles)."""
     def moved(t: int) -> int:
-        return t - sum(max(0, min(e, t) - s) for s, e in cuts)
+        return round(t - sum(max(0, min(e, t) - s) for s, e in cuts))
     new_end = moved(duration_s)
     kept: list[tuple[int, str]] = []
     dropped: list[str] = []
@@ -130,8 +157,10 @@ def replace_chapters(description: str, chapters: list[tuple[int, str]], duration
     """Drop existing timestamp lines and the heading above them; put the new block after the first paragraph."""
     heading = heading.strip()
     kept: list[str] = []
-    for ln in (description or '').splitlines():
-        if not CHAPTER_LINE.match(ln):
+    lines = (description or '').splitlines()
+    old = chapter_lines(lines)
+    for i, ln in enumerate(lines):
+        if i not in old:
             kept.append(ln)
             continue
         above = next((i for i in reversed(range(len(kept))) if kept[i].strip()), None)

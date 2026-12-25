@@ -17,6 +17,7 @@ from typing import Any
 
 from youtube_studio_mcp.core.config import VIDEO_RE, Config
 from youtube_studio_mcp.core.policy_gate import Decision, PolicyError, PolicyGate, VideoFacts, Verdict
+from youtube_studio_mcp.core.timing import fmt_ms, parse_ms
 from youtube_studio_mcp.core.seo import (audit, extract_chapters, fmt_ts, parse_duration, parse_srt, parse_ts,
                                          replace_chapters, validate_chapters, validate_snippet)
 from youtube_studio_mcp.core.store import Store
@@ -479,7 +480,7 @@ class YouTubeClient:
         return {'changed': True, 'video_id': video_id, 'caption_id': resp.get('id'), 'language': language}
 
     def transcript(self, video_id: str, language: str = 'en', start: str | None = None, end: str | None = None,
-                   max_chars: int = 12000, fresh: bool = False) -> dict[str, Any]:
+                   max_chars: int = 12000, fresh: bool = False, precise: bool = False) -> dict[str, Any]:
         """Own caption track as 'M:SS text' lines via the official captions.download (own videos only). An uploaded
         track wins over the auto one; another language is never substituted silently."""
         v = self.get_video(video_id)
@@ -498,18 +499,22 @@ class YouTubeClient:
         def fetch() -> list[list[Any]]:
             raw = self._exec('captions.download', self.yt.captions().download(id=tr['id'], tfmt='srt'))
             text = raw.decode('utf-8', 'replace') if isinstance(raw, bytes) else str(raw or '')
-            return [[round(s, 2), round(e, 2), t] for s, e, t in parse_srt(text)]
+            return [[round(s, 3), round(e, 3), t] for s, e, t in parse_srt(text)]
         # not under video:{id}: — a metadata write must not cost another 200-unit download; lastUpdated keys a new track
         cues = self._cached(f'transcript:{video_id}:{tr["id"]}:{tr.get("lastUpdated")}', TTL_ANALYTICS, fresh, fetch)
-        lo, hi = (parse_ts(start) if start else 0), (parse_ts(end) if end else None)
+        lo, hi = (parse_ms(start) / 1000 if start else 0), (parse_ms(end) / 1000 if end else None)
         lines: list[str] = []
         size, next_start = 0, None
-        for s, _e, t in cues:
-            if s < lo or (hi is not None and s >= hi):
-                continue
-            line = f'{fmt_ts(int(s))} {t}'
+        first = next((i for i, cue in enumerate(cues) if cue[0] >= lo), len(cues))
+        # `start` in the middle of a phrase: its beginning belongs here; not when the next one starts right away (paging)
+        if first and cues[first - 1][1] > lo and (first == len(cues) or cues[first][0] - lo >= 1):
+            first -= 1
+        for s, e, t in cues[first:]:
+            if hi is not None and s >= hi:
+                break
+            line = f'{fmt_ms(s * 1000)} - {fmt_ms(e * 1000)} {t}' if precise else f'{fmt_ts(int(s))} {t}'
             if lines and size + len(line) + 1 > max_chars:
-                next_start = fmt_ts(int(s))
+                next_start = fmt_ms(s * 1000) if precise else fmt_ts(int(s))
                 break
             lines.append(line)
             size += len(line) + 1

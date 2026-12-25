@@ -6,7 +6,8 @@ Off by default. `YTS_ENABLE_STUDIO=1` turns them on.
 
 - These tools click through the YouTube Studio web page. That is not an official API. YouTube's Terms of Service restrict
   automated access, so using them is your decision and your risk.
-- A saved Studio edit re-processes the video and **cannot be undone** (YouTube Help 16564646). Keep the original file.
+- A saved Studio edit re-processes the video and **cannot be undone** (YouTube Help 16564646). Keep the original file. A video
+  that is not published yet is better edited as a file: [EDITING.md](EDITING.md).
 - The selectors were checked in December 2026 on a Russian-language Studio. Element ids do not depend on the language and
   the texts are matched in English and Russian, but **the English interface has not been checked live**, and other
   languages are not supported.
@@ -37,7 +38,27 @@ you are done. The server accepts loopback addresses only.
 
 An info card finds its video by the exact title. If two of your videos have the same title, the tool stops.
 
-For a blur, `studio_frames` returns screenshots of the frame with a percent grid to read coordinates from.
+For a blur, `studio_frames` returns screenshots of the frame with a percent grid to read coordinates from, and
+`studio_find_moment` finds the first and the last frame on which that area looks the same: these times go into the plan.
+
+## Exact times
+
+Times are given to the millisecond (`0:15:20.360`). Studio itself counts in frames, and on a video that was edited before, its
+time fields are up to 40 ms away from the picture. So the tool first measures the clock of the very video: it finds the frame rate
+and the moment that Studio means by its labels, then picks the labels by these moments. Measured on saved videos at 25 and
+30 fps, December 2026:
+
+- **Cut.** Exactly the frames from `first_removed_frame` up to `first_kept_frame` go. Both are the nearest to your times, at most
+  half a frame away.
+- **Blur.** Covers every frame from the one on the screen at `start` to the last one before `end`, and none beyond them if the
+  clock allows it. With `follow=true` Studio may add a frame on each side.
+
+The rehearsal already returns the exact frames (`cuts_exact`, `blurs_exact`) and `check_at`, the moments to look at with
+`studio_frames(grid=false)` once processing is over. If the video in the editor has another length than the one the plan was made
+for, the tool stops before Save.
+
+Rates other than 25 and 30 fps are covered by offline tests only. Trim and blur are not offered by Studio for most Shorts; the
+answer then carries Studio's own reason.
 
 After a cut, YouTube does not move the timestamps in the description. The plan returns recalculated chapters; write them
 with `set_video_chapters` once processing is over.
@@ -61,4 +82,4 @@ unsaved edit in it:
 YTS_ENABLE_STUDIO=1 YOUTUBE_CHANNEL_ID=UC… .venv/bin/python tests/live_readonly.py --video VIDEO_ID --duration-s SECONDS
 ```
 
-Add `--card-title "Title of another public video"` to rehearse an info card too. Blur, frames and upload are not covered.
+Add `--card-title "Title of another public video"` to rehearse an info card too. Blur, moments, frames and upload are not covered.

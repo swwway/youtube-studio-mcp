@@ -61,7 +61,7 @@ class Dialog(unittest.TestCase):
         async def studio(go: Any) -> dict[str, Any]:
             return await go(None)
 
-        async def cuts(s: Any, vid: str, plan: Any, mode: str) -> dict[str, Any]:
+        async def cuts(s: Any, vid: str, plan: Any, mode: str, duration_s: int) -> dict[str, Any]:
             modes.append(mode)
             return {'saved': mode == 'apply'}
         for name, fake in (('_studio', studio), ('run_cuts', cuts)):
