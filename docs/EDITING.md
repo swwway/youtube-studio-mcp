@@ -30,7 +30,9 @@ answer names the real one:
 - a blur covers every frame of its stretch: from the one on the screen at `start` to the one on the screen right before `end`.
   If the result has another frame rate, it covers every copy of these frames and at most one frame more on each side;
 - sound is cut at the same moments as the picture, to the sample, with 5 ms of fade at each joint against clicks. Where the
-  sound of the source is over, the result has silence. The finished file is measured: another number of frames or another
+  sound of the source has a hole or is over, the result has silence. If the recorder wrote uneven times for the sound, they are
+  not corrected: the sound stays whole, `file_inspect` and the plan say by how many milliseconds it may be off. Unevenness and
+  holes under 20 ms are never corrected. The finished file is measured: another number of frames or another
   length of the sound means `failed`, not `done`;
 - a screen recording with a varying frame rate is laid out on an even grid first. `file_inspect` warns about such a file.
 

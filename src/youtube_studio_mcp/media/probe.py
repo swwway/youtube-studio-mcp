@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 from youtube_studio_mcp.core.config import Config
@@ -25,6 +26,7 @@ EPS_S = EPS_MS / 1000
 REPACK = 'Save it as .mp4 or .mkv first: ffmpeg -i <file> -crf 16 <new>.mkv'
 CONTAINERS = {'mov', 'matroska'}  # the others are searched by a guess and may lack times: a render would show other frames than planned
 LEAD_S = 1.0  # read before the wanted frame: a seek may lose the first frames after a keyframe and damages the first sound
+HOLE_MIN_S, HOLE_MAX_S = 0.02, 0.1
 PICTURES = {'.png', '.jpg', '.jpeg', '.webp', '.bmp'}
 ONE_PICTURE = ['-f', 'image2', '-pattern_type', 'none']  # otherwise «100%d.png» is a numbered series
 
@@ -65,6 +67,7 @@ class Media:
     size_bytes: int
     duration_s: float
     sound_s: float = 0.0  # where the sound ends
+    hole_s: float = HOLE_MIN_S  # a longer step in the times of the sound is a hole to fill with silence, a shorter one is jitter
     video: bool = False
     image: bool = False
     audio: bool = False
@@ -133,8 +136,25 @@ def _packets(path: Path, streams: list[int], zero: float) -> list[list[tuple[flo
     return [sorted(x) for x in found.values()]
 
 
-def _end(packets: list[tuple[float, float]]) -> float:
-    return max((t + length for t, length in packets), default=0.0)
+def _hear(m: Media, packets: list[tuple[float, float]]) -> None:
+    """After a hole all later sound stays behind; with jitter it comes back within a few packets. Filling jitter would tear the sound."""
+    m.sound_s = max((t + length for t, length in packets), default=0.0)
+    if len(packets) < 3:
+        return
+    usual = median(b[0] - a[0] for a, b in zip(packets, packets[1:]))
+    behind, played = [], 0.0
+    for t, length in packets:
+        behind.append(t - played)
+        played += length or usual
+    back = 0.0
+    for i in range(0, len(behind), 32):
+        high = behind[i]
+        for x in behind[i:i + 64]:
+            high = max(high, x)
+            back = max(back, high - x)
+    m.hole_s = min(max(HOLE_MIN_S, back * 1.1 + 0.002), HOLE_MAX_S)
+    if m.hole_s > HOLE_MIN_S:
+        m.warnings.append(f'the times of the sound jitter by {back * 1000:.0f} ms: the sound may be off the picture by as much')
 
 
 def probe(path: Path) -> Media:
@@ -156,7 +176,8 @@ def _probe(path: Path, mtime_ns: int, size: int) -> Media:
     if not v:
         if not m.audio:
             raise MediaError(f'{path.name}: neither a picture nor a sound')
-        m.duration_s = m.sound_s = _end(_packets(path, sounds[:1], zero)[0])
+        _hear(m, _packets(path, sounds[:1], zero)[0])
+        m.duration_s = m.sound_s
         return m
     m.video, m.width, m.height, m.matrix = True, int(v['width']), int(v['height']), v.get('color_space') or ''
     sar = _fraction(v.get('sample_aspect_ratio'), Fraction(1)) or Fraction(1)
@@ -185,7 +206,7 @@ def _probe(path: Path, mtime_ns: int, size: int) -> Media:
     m.fps = usual_rate(exact) if m.constant else (usual_rate(claimed) if 10 <= claimed <= 60 else Fraction(30))
     m.duration_s = m.times[-1] + (float(1 / m.fps) if m.constant else max(mean, shown[-1][1]))
     if m.audio:
-        m.sound_s = _end(heard[0])
+        _hear(m, heard[0])
         if m.sound_s - m.duration_s > 0.5:  # less is the padding of the sound to whole packets
             m.duration_s = m.sound_s
     if len(sounds) > 1:

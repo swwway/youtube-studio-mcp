@@ -17,8 +17,6 @@ from youtube_studio_mcp.core.timing import fmt_ms, merge_spans, nearest, parse_m
 from youtube_studio_mcp.media.probe import EPS_S, LEAD_S, ONE_PICTURE, SAFE, Media, MediaError
 
 RATE = 48000
-# by default ffmpeg leaves gaps under 0.1 s out and everything after them sounds too early; under 0.02 s it is a recorder's jitter
-EVEN_SOUND = f'aresample={RATE}:async=1:min_hard_comp=0.02:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo'
 ARGUMENT_MAX = 100_000  # Linux takes 128 KB in one argument
 JOIN_FADE = 240  # samples, 5 ms: a cut through a loud sound clicks without it
 # A cell of a blur is wider than a letter: digits under a cell of their own size can be computed back.
@@ -199,7 +197,7 @@ def plan_render(media: dict[str, Media], clips: list[dict[str, Any]], *, texts: 
     if music:
         if not media[music['file']].audio:
             raise MediaError('the music file has no sound')
-        plan.music = music
+        plan.music = music | {'media': media[music['file']]}
     return plan
 
 
@@ -266,6 +264,11 @@ def _picture(plan: Plan, c: Clip, i: int, k: int) -> list[str]:
     return lines
 
 
+def _even_sound(m: Media) -> str:
+    """By default ffmpeg leaves holes under 0.1 s out, and everything after them sounds too early."""
+    return f'aresample={RATE}:async=1:min_hard_comp={m.hole_s:.3f}:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo'
+
+
 def _sound(plan: Plan, c: Clip, i: int, k: int, out: int) -> tuple[list[str], int]:
     """Pieces as long as their frames, counted from the start of the result: rounding never adds up."""
     lines, labels = [], []
@@ -274,7 +277,7 @@ def _sound(plan: Plan, c: Clip, i: int, k: int, out: int) -> tuple[list[str], in
         ahead = round(c.phase * RATE)
         whole = plan.at_sample(c.pieces[-1][1]) - plan.at_sample(k) + ahead + 1
         # the silence goes before the split: a piece after the end of the sound would get none
-        lines.append(f'[{i}:a:0]{EVEN_SOUND},'
+        lines.append(f'[{i}:a:0]{_even_sound(c.media)},'
                      f'volume={c.volume_db}dB,apad=whole_len={whole},asplit={len(c.pieces)}{labels_in}')
     for j, (a, b) in enumerate(c.pieces):
         count = plan.at_sample(out + b - a) - plan.at_sample(out)
@@ -346,7 +349,7 @@ def command(plan: Plan, folder: Path, output: Path) -> list[str]:
         inputs += [*SAFE, '-stream_loop', '-1', '-i', f'file:{plan.music["path"]}']
         s = round(start * RATE / 1000)
         graph.append(f'{speech}[speech]')
-        graph.append(f'[{n}:a:0]{EVEN_SOUND},'
+        graph.append(f'[{n}:a:0]{_even_sound(plan.music["media"])},'
                      f'atrim=start_sample={s}:end_sample={s + plan.samples},asetpts=PTS-STARTPTS,volume={plan.music.get("volume_db", -18)}dB[music]')
         graph.append(f'[speech][music]amix=inputs=2:duration=first:normalize=0{after}[a]')
     else:

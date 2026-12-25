@@ -1,6 +1,7 @@
 """Files as recorders really write them: another container, a late start, sound shorter than the picture, two sound tracks."""
 from __future__ import annotations
 
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -97,6 +98,32 @@ class Sources(Files):
                         if beep > 200:  # not the first one: a clip may cut it in half, and frame 0 is shown before its time
                             at = next(i for i, n in enumerate(shown) if n % 25 == 0 and abs(i * 40 - beep) < 500)
                             self.assertAlmostEqual(beep, at * 40, delta=2)
+
+    def test_jitter_of_the_sound_is_not_torn_and_a_hole_is_filled(self) -> None:
+        """Both are steps in the times of the packets: with jitter the sound comes back at once, after a hole it stays behind."""
+        def quiet(path: Path) -> int:
+            raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(path), '-ac', '1', '-ar', '48000', '-f', 's16le', '-'], check=True, capture_output=True).stdout
+            loud = [abs(int.from_bytes(raw[i:i + 2], 'little', signed=True)) > 300 for i in range(0, len(raw), 2)][4800:-4800]
+            return sum(not any(loud[i:i + 48]) for i in range(0, len(loud), 48))  # whole ms of silence inside a steady tone
+        tone, jitter = self.dir / 'tone.mkv', self.dir / 'jitter.mkv'
+        ffmpeg('-i', str(self.main), '-f', 'lavfi', '-i', 'sine=f=440:r=48000:d=8', '-map', '0:v', '-map', '1:a', '-c:v', 'copy', '-af', 'volume=12dB',
+               '-c:a', 'pcm_s16le', str(tone))
+        for name, late in (('alternating', "if(mod(floor(N/1024),2),720,-720)"), ('random', "1440*(random(0)-0.5)")):
+            ffmpeg('-i', str(tone), '-af', f"asettb=1/48000,asetnsamples=1024,asetpts='PTS+720+{late}'", '-c:v', 'copy', '-c:a', 'pcm_s16le', str(jitter))
+            for more in ({}, {'music': {'file': str(jitter), 'volume_db': 0}}):
+                with self.subTest(name, music=bool(more)):
+                    self.out.unlink(missing_ok=True)
+                    plan = self.make_video([{'file': str(jitter), 'start': '0:02', 'mute': bool(more)}], **more)
+                    self.assertEqual(quiet(self.out), 0)
+                    self.assertIn('jitter', ' '.join(plan['warnings']))
+        hole = self.dir / 'hole.mkv'
+        for ms in (30, 60, 150):
+            self.out.unlink(missing_ok=True)
+            ffmpeg('-i', str(self.main), '-af', f"asettb=1/48000,asetnsamples=480,asetpts='PTS+if(gte(PTS,168000),{ms * 48},0)'", '-c:v', 'copy',
+                   '-c:a', 'pcm_s16le', str(hole))
+            self.make_video([{'file': str(hole), 'end': '0:06'}])
+            for beep, exp in zip(beeps(self.out), (0, 1000, 2000, 3000, 4000 + ms, 5000 + ms), strict=True):
+                self.assertAlmostEqual(beep, exp, delta=2)
 
     # ---- cuts and blurs between two frames
     def test_cut_shorter_than_a_frame_is_refused(self) -> None:
