@@ -109,3 +109,5 @@ without it.
 ## License
 
 [MIT](LICENSE)
+
+Made by [Aspthea](https://aspthea.com), a web design studio.
