@@ -1,4 +1,4 @@
-"""The question to the human before a video goes public and before a Studio save, on the old and the new MCP protocol."""
+"""The question to the human before a video goes public, before a Studio save and before an upload that viewers see, on the old and the new MCP protocol."""
 from __future__ import annotations
 
 import asyncio
@@ -9,6 +9,7 @@ import subprocess
 import sys
 import unittest
 from collections.abc import Callable
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -20,6 +21,7 @@ from youtube_studio_mcp import server
 
 VID = 'shortvideo1'
 TOOLS = ('set_video_visibility', 'rollback_video_metadata', 'studio_apply_editor_changes')
+UPLOADS = ('upload_thumbnail', 'upload_caption')
 YES = types.ElicitResult(action='accept', content={'confirm': True})
 NO = types.ElicitResult(action='decline')
 REFUSALS = {
@@ -175,6 +177,17 @@ class Dialog(unittest.TestCase):
             self.assertTrue(r.is_error)
             self.assertIn('make a new plan', r.content[0].text)
 
+    def test_a_busy_studio_does_not_use_up_the_yes(self) -> None:
+        args, done = self.ready('studio_apply_editor_changes')
+
+        async def busy(_: Any) -> dict[str, Any]:
+            raise server.ToolError('StudioError: another Studio browser operation is running')
+        with patch.object(server, '_studio', busy):
+            self.assertTrue(call_tool('studio_apply_editor_changes', args, elicitation_callback=yes).is_error)
+        self.assertFalse(done())
+        call_tool('studio_apply_editor_changes', args, elicitation_callback=yes)
+        self.assertTrue(done())
+
     def test_studio_question_names_the_cut_and_that_it_is_final(self) -> None:
         args, _ = self.ready('studio_apply_editor_changes')
         human = Human(NO)
@@ -280,6 +293,85 @@ class Dialog(unittest.TestCase):
                 self.assertIs(isinstance(server._ask(ctx, 'Publish?', 'token'), server.Elicit), asks)
         unknown = server._ask(SimpleNamespace(client_capabilities=None), 'Publish?', 'token')
         self.assertEqual(unknown.verdict.value, 'NEEDS_CONFIRMATION')
+
+
+class Uploads(unittest.TestCase):
+    """A thumbnail and captions: viewers see them at once, and there is no way back. The yes is for one file, once."""
+
+    def ready(self, tool: str) -> tuple[dict[str, Any], Path, list[str]]:
+        c, fake = make_client([video(VID, 'PT50S', title='Morning clip', privacy='public')])
+        server.init(c.cfg, c)
+        folder = Path(tmpdir('files-'))
+        if tool == 'upload_thumbnail':
+            file, more = folder / 'cover.png', {'image_path': str(folder / 'cover.png')}
+            file.write_bytes(b'\x89PNG\r\n\x1a\n' + b'0' * 64)
+        else:
+            file, more = folder / 'en.srt', {'file_path': str(folder / 'en.srt'), 'language': 'en'}
+            file.write_text('1\n00:00:01,000 --> 00:00:02,000\nhello\n')
+        return {'video_id': VID} | more, file, fake.writes
+
+    def test_only_a_yes_uploads(self) -> None:
+        for tool in UPLOADS:
+            for mode in ('auto', 'legacy'):
+                for why, answer in ({'yes': YES} | REFUSALS).items():
+                    with self.subTest(tool=tool, mode=mode, answer=why):
+                        args, file, writes = self.ready(tool)
+                        human = Human(answer)
+                        r = call_tool(tool, args, elicitation_callback=human, mode=mode)
+                        self.assertFalse(r.is_error, r.content)
+                        self.assertEqual(len(writes), int(answer is YES), r.structured_content)
+                        self.assertEqual(len(human.asked), 1)
+                        for part in (file.name, 'public', 'Morning clip', VID, 'cannot be undone'):
+                            self.assertIn(part, human.asked[0])
+
+    def test_without_dialogs_a_yes_in_the_terminal_opens_one_upload_of_that_file(self) -> None:
+        for tool in UPLOADS:
+            with self.subTest(tool):
+                args, file, writes = self.ready(tool)
+                command = refused_with(tool, args)
+                self.assertEqual(refused_with(tool, args), command)
+                code, shown = in_terminal(command, 'yes')
+                self.assertEqual(code, 0, shown)
+                self.assertIn(file.name, shown)
+                before = file.read_bytes()
+                file.write_bytes(before + b'more')
+                self.assertNotEqual(refused_with(tool, args), command)
+                self.assertEqual(writes, [])
+                file.write_bytes(before)
+                self.assertTrue(call_tool(tool, args).structured_content['changed'])
+                self.assertEqual(len(writes), 1)
+                self.assertNotEqual(refused_with(tool, args), command)
+                self.assertEqual(len(writes), 1)
+
+    def test_a_file_swapped_during_the_question_needs_its_own_yes(self) -> None:
+        for tool in UPLOADS:
+            for mode in ('auto', 'legacy'):
+                with self.subTest(tool=tool, mode=mode):
+                    args, file, writes = self.ready(tool)
+
+                    class Swapping(Human):
+                        async def __call__(self, ctx: Any, params: Any) -> Any:
+                            if not self.asked:
+                                file.write_bytes(file.read_bytes() + b'other')
+                            return await super().__call__(ctx, params)
+                    human = Swapping(YES)
+                    r = call_tool(tool, args, elicitation_callback=human, mode=mode).structured_content
+                    if mode == 'legacy':
+                        self.assertEqual(r['policy']['verdict'], 'NEEDS_CONFIRMATION')
+                        self.assertEqual(writes, [])
+                    else:  # the new protocol puts the question again, now about the other file
+                        self.assertNotEqual(*human.asked)
+                        self.assertEqual(len(writes), 1)
+
+    def test_no_question_when_nothing_would_be_uploaded(self) -> None:
+        for tool in UPLOADS:
+            args, file, writes = self.ready(tool)
+            human = Human(YES)
+            path = 'image_path' if tool == 'upload_thumbnail' else 'file_path'
+            for change in ({'dry_run': True}, {path: str(file.with_name('none.png'))}, {path: str(file.with_name('none.srt'))}):
+                with self.subTest(tool=tool, change=change):
+                    call_tool(tool, args | change, elicitation_callback=human)
+                    self.assertEqual((human.asked, writes), ([], []))
 
 
 class OverStdio(unittest.TestCase):

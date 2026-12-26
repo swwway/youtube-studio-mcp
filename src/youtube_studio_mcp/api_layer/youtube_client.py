@@ -441,10 +441,17 @@ class YouTubeClient:
         return {'changed': True, 'video_id': video_id, 'snapshot_id': snap,
                 'link': f'https://youtu.be/{video_id}'} | change | (SENT_AGAIN if not snap and 'status' in unsettled else {})
 
-    def upload_thumbnail(self, video_id: str, path: str, *, dry_run: bool = False) -> dict[str, Any]:
+    def thumbnail_file(self, path: str) -> Path:
         p = _check_upload_file(path, ('.jpg', '.jpeg', '.png'), 2 * 1024 * 1024, self.cfg)
         if not p.read_bytes()[:8].startswith(IMAGE_MAGIC):
             raise ValueError(f'{p.name} is not a JPEG/PNG image')
+        return p
+
+    def caption_file(self, path: str) -> Path:
+        return _check_upload_file(path, ('.srt', '.vtt', '.sbv'), 10 * 1024 * 1024, self.cfg)
+
+    def upload_thumbnail(self, video_id: str, path: str, *, dry_run: bool = False) -> dict[str, Any]:
+        p = self.thumbnail_file(path)
         self._require(self.gate.check_edit(self.facts(self.get_video(video_id, fresh=True))))
         if dry_run:
             return {'dry_run': True, 'video_id': video_id, 'file': str(p), 'bytes': p.stat().st_size,
@@ -466,7 +473,7 @@ class YouTubeClient:
 
     def upload_caption(self, video_id: str, path: str, language: str, name: str = '', *,
                        dry_run: bool = False) -> dict[str, Any]:
-        p = _check_upload_file(path, ('.srt', '.vtt', '.sbv'), 10 * 1024 * 1024, self.cfg)
+        p = self.caption_file(path)
         v = self.get_video(video_id, fresh=True)
         self._require(self.gate.check_edit(self.facts(v)))
         if dry_run:

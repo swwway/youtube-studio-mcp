@@ -197,6 +197,12 @@ class Store:
                         (token, video_id, action, _canon(params), time.time()))
         return token
 
+    def fresh_preview(self, video_id: str, action: str, params: dict[str, Any]) -> str | None:
+        row = self.db.execute('SELECT token FROM previews WHERE video_id = ? AND action = ? AND params = ? AND used_at IS NULL '
+                              'AND created_at > ? ORDER BY created_at DESC LIMIT 1',
+                              (video_id, action, _canon(params), time.time() - PREVIEW_TTL_S)).fetchone()
+        return row['token'] if row else None
+
     def consume_preview(self, token: str | None, video_id: str, action: str, params: dict[str, Any]) -> bool:
         """True once for a fresh, unused token issued for exactly this video/action/params."""
         if not token:

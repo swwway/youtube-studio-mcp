@@ -9,8 +9,9 @@ It is built around one worry: an agent should not be able to publish, delete or 
 - **One channel.** Every call is checked against `YOUTUBE_CHANNEL_ID`. Any other channel is refused.
 - **Going public takes a human.** A dry run returns a single-use preview token, and with it the server asks you in a
   dialog. If your MCP client has no dialogs, the server refuses and gives you a command to run in your own terminal: it
-  shows the question and waits for your `yes`. The model's word is not enough. Videos longer than 3 minutes stay unlisted or
-  private unless you turn that rule off.
+  shows the question and waits for your `yes`. The model's word is not enough. The same goes for the rest that cannot be undone
+  here: a new thumbnail, new captions, a save in Studio. Videos longer than 3 minutes stay unlisted or private unless you turn
+  that rule off.
 - **Edits can be undone.** The previous title, description, tags, category, languages and visibility go into a local SQLite
   file first, and the edit returns a `snapshot_id`. `rollback_video_metadata` takes it and puts back only what that edit
   changed. Undoing a title never reopens a video that you have hidden since and does not touch a description you have

@@ -6,6 +6,7 @@ rehearsal + human confirm; delete blocked; one channel. Results never contain to
 """
 from __future__ import annotations
 
+import hashlib
 import shlex
 import sys
 import threading
@@ -267,7 +268,7 @@ def _public_question(video_id: str, preview_token: str | None, ctx: Context, und
         fresh = store.peek_preview(preview_token, video_id, 'set_visibility', c.visibility_change(f, 'public', undo))
         if not (d := gate.check_visibility(f, 'public', confirm_public=True, preview_ok=fresh)).allowed:
             return d
-        return _ask(ctx, f'Make the {f.kind} video "{f.title}" ({fmt_ts(f.duration_s or 0)}) PUBLIC on YouTube?', preview_token or '')
+        return _ask(ctx, f'Make the {f.kind} video "{f.title}" ({video_id}, {fmt_ts(f.duration_s or 0)}) PUBLIC on YouTube?', preview_token or '')
     return _call(question, refused=lambda d: d)
 
 
@@ -278,6 +279,45 @@ def _ask_rollback(snapshot_id: int, dry_run: bool, confirm_public: bool, preview
     if not snap or (snap.restores, snap.privacy_status) != (['visibility'], 'public'):
         return None
     return _public_question(snap.video_id, preview_token, ctx, undo=snap.id)
+
+
+def _ask_upload(video_id: str, params: dict[str, Any], ctx: Context, before: str, after: str) -> Question:
+    """What viewers see at once and this server cannot take back. The yes is for this very file: `params` holds its sum."""
+    _, store, gate, c = _ready()
+
+    def question() -> Question:
+        f = c.facts(c.get_video(video_id, fresh=True))
+        if not (d := gate.check_edit(f)).allowed:
+            return d
+        token = store.fresh_preview(video_id, 'upload', params) or store.issue_preview(video_id, 'upload', params)
+        return _ask(ctx, f'{before} (sha256 {params["sha256"][:8]}) {after} of the {f.privacy} video "{f.title}" ({video_id})? '
+                         'Viewers see it at once, and it cannot be undone here.', token)
+    return _call(question, refused=lambda d: d)
+
+
+def _upload_params(file: Path, **more: str) -> dict[str, Any]:
+    return {'sha256': hashlib.sha256(file.read_bytes()).hexdigest()} | more
+
+
+def _ask_thumbnail(video_id: str, image_path: str, dry_run: bool, ctx: Context) -> Question:
+    if dry_run:
+        return None
+    file = _call(lambda: _ready()[3].thumbnail_file(image_path))
+    return _ask_upload(video_id, _upload_params(file, kind='thumbnail'), ctx, f'Put {file.name}', 'in place of the thumbnail')
+
+
+def _ask_caption(video_id: str, file_path: str, language: str, name: str, dry_run: bool, ctx: Context) -> Question:
+    if dry_run:
+        return None
+    file = _call(lambda: _ready()[3].caption_file(file_path))
+    return _ask_upload(video_id, _upload_params(file, kind='caption', language=language, name=name), ctx,
+                       f'Add {file.name}', f'as {language} captions')
+
+
+def _use_yes(video_id: str, params: dict[str, Any]) -> None:
+    store = _ready()[1]
+    if not (token := store.fresh_preview(video_id, 'upload', params)) or not store.consume_preview(token, video_id, 'upload', params):
+        raise PolicyError(Decision(Verdict.NEEDS_CONFIRMATION, 'the file is not the one the user said yes to: nothing uploaded, call again'))
 
 
 def _studio_plan(preview_token: str) -> dict[str, Any]:
@@ -311,7 +351,7 @@ def _ask_studio_save(preview_token: str, mode: str, confirm: bool, ctx: Context)
     def question() -> Question:
         title = _saveable(p, confirm)['snippet'].get('title', '')
         plan = {k: v for k, v in p['params'].items() if k not in ('duration_s', 'chapters_after_cut', 'chapters_before', 'result_ms')}
-        return _ask(ctx, f'Save this in YouTube Studio for "{title}"? A cut or a blur cannot be undone. '
+        return _ask(ctx, f'Save this in YouTube Studio for "{title}" ({p["video_id"]})? A cut or a blur cannot be undone. '
                          f'{p["action"].removeprefix("studio_")}: {plan}', preview_token)
     return _call(question, refused=lambda d: d)
 
@@ -446,18 +486,34 @@ def set_video_chapters(video_id: str, chapters: list[Chapter], heading: str = 'C
 
 
 @mcp.tool(annotations=NO_UNDO)
-def upload_thumbnail(video_id: str, image_path: str, dry_run: bool = False) -> dict[str, Any]:
+def upload_thumbnail(video_id: str, image_path: str, dry_run: bool = False, *,
+                     answer: Annotated[ElicitationResult[Confirm], Resolve(_ask_thumbnail)]) -> dict[str, Any]:
     """Set a custom thumbnail from a local JPEG/PNG (<= 2 MB, 1280x720 recommended). The previous one cannot be put back
-    here. 50 units."""
+    here: the server asks the user first. 50 units."""
     _, _, _, c = _ready()
-    return _edit(lambda: c.upload_thumbnail(video_id, image_path, dry_run=dry_run))
+    if refusal := _refusal(answer):
+        return _policy(refusal)
+
+    def put() -> dict[str, Any]:
+        if not dry_run:
+            _use_yes(video_id, _upload_params(c.thumbnail_file(image_path), kind='thumbnail'))
+        return c.upload_thumbnail(video_id, image_path, dry_run=dry_run)
+    return _edit(put)
 
 
 @mcp.tool(annotations=NO_UNDO)
-def upload_caption(video_id: str, file_path: str, language: str, name: str = '', dry_run: bool = False) -> dict[str, Any]:
-    """Add a caption track from a local .srt/.vtt/.sbv file. 400 units."""
+def upload_caption(video_id: str, file_path: str, language: str, name: str = '', dry_run: bool = False, *,
+                   answer: Annotated[ElicitationResult[Confirm], Resolve(_ask_caption)]) -> dict[str, Any]:
+    """Add a caption track from a local .srt/.vtt/.sbv file. Viewers see it at once: the server asks the user first. 400 units."""
     _, _, _, c = _ready()
-    return _edit(lambda: c.upload_caption(video_id, file_path, language, name, dry_run=dry_run))
+    if refusal := _refusal(answer):
+        return _policy(refusal)
+
+    def put() -> dict[str, Any]:
+        if not dry_run:
+            _use_yes(video_id, _upload_params(c.caption_file(file_path), kind='caption', language=language, name=name))
+        return c.upload_caption(video_id, file_path, language, name, dry_run=dry_run)
+    return _edit(put)
 
 
 @mcp.tool(annotations=NO_UNDO)
@@ -742,10 +798,11 @@ async def studio_apply_editor_changes(
             return v
         if action == 'studio_cuts':
             expected_length_s = round(params['result_ms'] / 1000)
-        if not store.consume_preview(preview_token, vid, action, params):
-            return _policy(Decision(Verdict.NEEDS_CONFIRMATION, 'preview_token already used'))
 
     async def go(s: StudioSession) -> dict[str, Any]:
+        # here and not before: a busy Studio or a closed Chrome must not cost the user the rehearsal and the yes
+        if mode == 'apply' and not store.consume_preview(preview_token, vid, action, params):
+            return _policy(Decision(Verdict.NEEDS_CONFIRMATION, 'preview_token already used'))
         if action == 'studio_cuts':
             return await run_cuts(s, vid, params['cuts'], mode, params['duration_s'])
         if action == 'studio_blur':
@@ -821,8 +878,14 @@ async def studio_upload_video(file_path: str, title: str, privacy: Literal['unli
     plan = await _acall(check)
     if 'policy' in plan or dry_run:
         return plan | ({} if 'policy' in plan else {'dry_run': True, 'next': 'call again without dry_run to upload'})
-    out = await _studio(lambda s: run_upload(s, cfg.channel_id or '', str(path), title.strip(), privacy,
-                                             plan['size_bytes']))
+
+    async def go(s: StudioSession) -> dict[str, Any]:
+        now = await _acall(check)  # another session may have uploaded it while this one waited for Chrome
+        return now if 'policy' in now else await run_upload(s, cfg.channel_id or '', str(path), title.strip(), privacy,
+                                                            now['size_bytes'])
+    out = await _studio(go)
+    if 'policy' in out:
+        return out
     vid = out.get('video_id')
     if not vid:
         return out | {'warning': 'upload finished but Studio showed no video link: find it with list_videos(fresh=true)'}

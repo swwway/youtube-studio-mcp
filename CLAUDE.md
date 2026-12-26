@@ -28,6 +28,7 @@ tests, makes the GitHub release with the `.mcpb` and publishes the card to the M
 - What cannot be undone goes through `_ask()`: a dialog, or the user's own `approve` in a terminal. A tool argument is the
   model's word and is never enough.
 - A tool that changes the channel runs through `_edit()`: another server of this user may be between its read and its write.
+  Studio tools hold `studio.lock` instead: `StudioSession` takes it for as long as the browser works.
 - Every new Data API method gets its price in `DATA_COST`; a test checks this.
 - Read-modify-write starts from `_base()`, not `get_video()`: YouTube serves stale reads for minutes after a write. It ends
   in `_update()`, which remembers the write even when its answer is lost.

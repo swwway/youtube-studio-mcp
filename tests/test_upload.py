@@ -5,6 +5,7 @@ import asyncio
 import json
 import unittest
 from pathlib import Path
+from typing import Any
 
 from fakes import call_tool, make_client, tmpdir, video
 
@@ -76,6 +77,19 @@ class ThroughMCP(unittest.TestCase):
 
     def test_duplicate_is_a_policy_block_before_any_browser(self) -> None:
         r = self.call({'file_path': str(clip()), 'title': 'Episode 13', 'dry_run': True})
+        self.assertEqual(r['policy']['verdict'], 'BLOCK')
+
+    def test_uploaded_meanwhile_by_another_session(self) -> None:
+        from unittest import mock
+
+        from youtube_studio_mcp import server as mcp_server
+
+        async def studio(go: Any) -> dict[str, Any]:
+            return await go(None)
+        with mock.patch.object(mcp_server, '_studio', studio), \
+                mock.patch.object(mcp_server, '_channel_titles', side_effect=[[], ['Episode 14']]), \
+                mock.patch.object(mcp_server, 'run_upload', side_effect=AssertionError('uploaded')):
+            r = self.call({'file_path': str(clip()), 'title': 'Episode 14'})
         self.assertEqual(r['policy']['verdict'], 'BLOCK')
 
     def test_dry_run_reports_the_plan(self) -> None:
