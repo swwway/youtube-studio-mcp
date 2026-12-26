@@ -4,7 +4,7 @@ from __future__ import annotations
 import unittest
 from fractions import Fraction
 
-from clips import Files, H, W, beeps, ffmpeg, make, number, numbers, pixels
+from clips import Files, H, W, beeps, ffmpeg, make, number, numbers, pixels, turned
 
 from youtube_studio_mcp.media.probe import probe
 
@@ -46,7 +46,7 @@ class Joins(Files):
     def test_other_sizes_rates_turns_and_files_without_sound(self) -> None:
         tall = self.dir / 'tall.mp4'
         ffmpeg('-i', str(self.main), '-map', '0:v', '-t', '1', '-c', 'copy', str(self.dir / 'flat.mp4'))
-        ffmpeg('-i', str(self.dir / 'flat.mp4'), '-c', 'copy', '-metadata:s:v:0', 'rotate=90', str(tall))
+        tall.write_bytes(turned((self.dir / 'flat.mp4').read_bytes()))
         m = probe(tall)
         self.assertEqual((m.width, m.height, m.audio), (H, W, False))
         picture = self.dir / 'title 100%d.png'

@@ -149,7 +149,7 @@ class Sources(Files):
 
     def test_cancel_right_after_the_start_is_heard(self) -> None:
         for _ in range(3):
-            job_id = call_tool('file_render', {'output': str(self.out), 'clips': [{'file': str(self.main)}]}).structured_content['job_id']
+            job_id = call_tool('file_render', {'output': str(self.out), 'clips': [{'file': str(self.main)}] * 30}).structured_content['job_id']
             self.assertEqual(call_tool('file_render_status', {'job_id': job_id, 'cancel': True}).structured_content['state'], 'cancelled')
             self.assertFalse(self.out.exists())
 

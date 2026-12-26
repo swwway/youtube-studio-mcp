@@ -16,7 +16,7 @@ from typing import Any
 
 from youtube_studio_mcp.core.config import Config
 from youtube_studio_mcp.core.timing import fmt_ms
-from youtube_studio_mcp.media.probe import MediaError, probe
+from youtube_studio_mcp.media.probe import MediaError, complaint, probe
 from youtube_studio_mcp.media.render import RATE, Plan, command
 
 ID = re.compile(r'^\d{8}-\d{6}-[0-9a-f]{6}$')
@@ -173,7 +173,7 @@ def main(folder: Path) -> int:
         child = subprocess.Popen(job['command'], cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         err = child.communicate()[1].decode(errors='replace')
         if child.returncode:
-            raise MediaError(f'ffmpeg: {err.strip()[-800:] or child.returncode}')
+            raise MediaError(complaint('ffmpeg', err, child.returncode))
         facts = _verify(job, part)
         signal.signal(signal.SIGTERM, signal.SIG_IGN)  # a cancel that comes too late must not deny a finished file
         _publish(part, output)

@@ -1,6 +1,6 @@
 # Editing local files (optional)
 
-Off by default. `YTS_ENABLE_EDITING=1` adds four tools. They need `ffmpeg` and `ffprobe` (tested with 5.1) on the `PATH` and
+Off by default. `YTS_ENABLE_EDITING=1` adds four tools. They need `ffmpeg` and `ffprobe` (tested with 5.1, 6.1, 8.1 and 9.1) on the `PATH` and
 work without the network, the YouTube account or a browser.
 
 | Tool | What it does |

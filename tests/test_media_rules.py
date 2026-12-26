@@ -11,7 +11,7 @@ from fakes import call_tool
 
 from youtube_studio_mcp import server
 from youtube_studio_mcp.media import job, render
-from youtube_studio_mcp.media.probe import MediaError, probe, source
+from youtube_studio_mcp.media.probe import MediaError, complaint, probe, source
 
 
 class Rules(Files):
@@ -45,6 +45,14 @@ class Rules(Files):
         self.assertEqual([numbers(Path(f['path']))[0] for f in out['frames_taken']], [0, 30, 31, 199])
         self.assertTrue(call_tool('file_inspect', {'file': str(self.main), 'at': ['0:08']}).is_error)
         self.assertFalse(call_tool('file_inspect', {'file': str(self.main), 'at': ['0:03']}).is_error)
+
+    def test_other_builds_of_ffmpeg(self) -> None:
+        old, new = '-filter_complex_script', '-/filter_complex'
+        for version, option in (('5.1.6-0+deb12u1', old), ('6.1.1-3ubuntu5', old), ('n6.1.2', old), ('7.0.2-static', new), ('n8.1.4-49-gaa9f7a5289', new),
+                                ('9.1', new), ('N-118000-g1234567890', new), ('2026-12-01-git-abc', new)):
+            self.assertEqual(render.graph_option(f'ffmpeg version {version} Copyright (c)'), option, version)
+        self.assertIn('ffmpeg-full', complaint('ffmpeg', "[AVFilterGraph @ 0x1] No such filter: 'drawtext'\nError : Filter not found", 8))
+        self.assertEqual(complaint('ffmpeg', ' something else \n', 1), 'ffmpeg: something else')
 
     # ---- what must not happen
     def test_nothing_is_overwritten_and_keys_stay_shut(self) -> None:

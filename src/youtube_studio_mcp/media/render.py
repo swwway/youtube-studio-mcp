@@ -6,6 +6,7 @@ default) a grid frame is a source frame; otherwise it is the nearest one, so an 
 from __future__ import annotations
 
 import math
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from youtube_studio_mcp.core.timing import fmt_ms, merge_spans, nearest, parse_ms
-from youtube_studio_mcp.media.probe import EPS_S, LEAD_S, ONE_PICTURE, SAFE, Media, MediaError
+from youtube_studio_mcp.media.probe import EPS_S, LEAD_S, ONE_PICTURE, SAFE, Media, MediaError, run
 
 RATE = 48000
 ARGUMENT_MAX = 100_000  # Linux takes 128 KB in one argument
@@ -320,6 +321,12 @@ def _texts(plan: Plan, folder: Path) -> str:
     return ''.join(f',{p}' for p in parts)
 
 
+def graph_option(version: str) -> str:
+    """How to read the graph from a file: ffmpeg 7 brought a new spelling, a later one dropped the old."""
+    major = re.match(r'ffmpeg version n?(\d+)\.', version)
+    return '-filter_complex_script' if major and int(major[1]) < 7 else '-/filter_complex'
+
+
 def command(plan: Plan, folder: Path, output: Path) -> list[str]:
     """ffmpeg arguments, to be run inside `folder`."""
     inputs, graph, out, f = [], [], 0, plan.fps
@@ -358,7 +365,7 @@ def command(plan: Plan, folder: Path, output: Path) -> list[str]:
     whole = ['-filter_complex', ';'.join(graph)]
     if len(whole[1]) > ARGUMENT_MAX:
         (folder / 'graph.txt').write_text(whole[1], encoding='utf-8')
-        whole = ['-filter_complex_script', 'graph.txt']
+        whole = [graph_option(run(['ffmpeg', '-version'])), 'graph.txt']
     return ['ffmpeg', '-hide_banner', '-nostdin', '-n', '-v', 'error', '-progress', 'progress.txt', *inputs, *whole,
             '-map', '[v]', '-map', '[a]', '-r', str(f), '-c:v', 'libx264', '-crf', crf, '-preset', preset, '-pix_fmt', 'yuv420p',
             '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv',

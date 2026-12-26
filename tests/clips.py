@@ -3,6 +3,7 @@ has a beep at every full second: every frame and every sample of a result can be
 from __future__ import annotations
 
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -25,6 +26,14 @@ def make(path: Path, rate: str = '25', seconds: float = 8, extra: tuple[str, ...
            f"aevalsrc='0.5*sin(2*PI*1000*t)*lt(mod(t,1),0.05)':s=48000:d={seconds}", '-vf', f'{BARS}{vf}', '-c:v', 'libx264', '-preset', 'ultrafast',
            '-crf', '12', '-g', '50', '-bf', '2', '-pix_fmt', 'yuv420p', '-c:a', 'aac', *extra, str(path))
     return path
+
+
+def turned(mp4: bytes) -> bytes:
+    """The same file lying on its side, as a phone writes it. ffmpeg changed the way to ask for this between versions."""
+    at = mp4.index(b'tkhd') + 44
+    if (mp4[at - 40], *struct.unpack('>9i', mp4[at:at + 36])) != (0, 1 << 16, 0, 0, 0, 1 << 16, 0, 0, 0, 1 << 30):
+        raise ValueError('not the header this expects')
+    return mp4[:at] + struct.pack('>9i', 0, 1 << 16, 0, -(1 << 16), 0, 0, H << 16, 0, 1 << 30) + mp4[at + 36:]
 
 
 def pixels(path: Path) -> list[bytes]:

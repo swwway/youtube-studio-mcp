@@ -35,6 +35,13 @@ class MediaError(ValueError):
     pass
 
 
+def complaint(tool: str, err: str, code: int) -> str:
+    if "No such filter: 'drawtext'" in err:
+        return ('this ffmpeg is built without drawtext and cannot write words on a picture. '
+                'On macOS: brew install ffmpeg-full, then put its bin folder first in the PATH of the server')
+    return f'{tool}: {err.strip()[-800:] or code}'
+
+
 def run(args: list[str], timeout: int = 600, cwd: Path | None = None) -> str:
     """stdout of ffmpeg or ffprobe; stderr is added for ffmpeg filters that report there."""
     if not shutil.which(args[0]):
@@ -45,7 +52,7 @@ def run(args: list[str], timeout: int = 600, cwd: Path | None = None) -> str:
         raise MediaError(f'{args[0]} did not finish in {timeout} s: take a shorter stretch') from None
     err = r.stderr.decode(errors='replace')
     if r.returncode:
-        raise MediaError(f'{args[0]}: {err.strip()[-600:] or r.returncode}')
+        raise MediaError(complaint(args[0], err, r.returncode))
     return r.stdout.decode(errors='replace') + (err if args[0] == 'ffmpeg' else '')
 
 
