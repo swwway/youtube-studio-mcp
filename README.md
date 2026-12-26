@@ -32,8 +32,8 @@ Not affiliated with Google or YouTube.
 
 ## Install
 
-Python 3.10 or newer. Tested on Linux with Python 3.10, 3.11, 3.13 and 3.14. macOS should work but is not tested; Windows
-is not supported.
+Python 3.10 or newer. Tested on Linux with Python 3.10, 3.11, 3.13 and 3.14. On macOS the offline tests pass (Python 3.13), a real
+channel was not tried there. Windows is not supported.
 
 ```bash
 python3 -m venv ~/.venvs/youtube-studio-mcp
@@ -72,8 +72,8 @@ Most edit tools take `dry_run=true` and show what would change.
 
 With `YTS_ENABLE_EDITING=1` and `ffmpeg` installed the server adds four tools: `file_inspect`, `file_find_moments`, `file_render`
 and `file_render_status`. They join clips, cut parts out, blur areas (also along a path), put words and music on, and write a new
-`.mp4`; the source is never changed. Times are given to the millisecond, and the answer names the exact frames. See
-[docs/EDITING.md](docs/EDITING.md).
+`.mp4`; the source is never changed. Times are given to the millisecond, and the answer names the exact frames. On macOS
+install `ffmpeg-full`: the plain `ffmpeg` of Homebrew cannot write words on a picture. See [docs/EDITING.md](docs/EDITING.md).
 
 ### Optional: Studio Editor in your own Chrome
 

@@ -220,6 +220,11 @@ class Dialog(unittest.TestCase):
         call_tool('set_video_visibility', args)
         self.assertFalse(done())
 
+    def test_a_token_is_never_taken_for_an_option(self) -> None:
+        self.ready('set_video_visibility')
+        tokens = [server.S.store.issue_preview(VID, 'set_visibility', {}) for _ in range(500)]
+        self.assertEqual([t for t in tokens if not t.isalnum()], [])
+
     def test_a_yes_in_the_terminal_is_only_for_the_question_shown(self) -> None:
         args, done = self.ready('studio_apply_editor_changes')
         command = refused_with('studio_apply_editor_changes', args)

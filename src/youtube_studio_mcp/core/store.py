@@ -192,7 +192,7 @@ class Store:
 
     # ---- dry-run preview tokens (HitL) ----
     def issue_preview(self, video_id: str, action: str, params: dict[str, Any]) -> str:
-        token = secrets.token_urlsafe(12)
+        token = secrets.token_hex(12)  # goes into a command line: a leading «-» would make it an option
         self.db.execute('INSERT INTO previews(token, video_id, action, params, created_at) VALUES (?, ?, ?, ?, ?)',
                         (token, video_id, action, _canon(params), time.time()))
         return token
