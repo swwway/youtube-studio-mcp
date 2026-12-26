@@ -212,7 +212,9 @@ class Dialog(unittest.TestCase):
         args, done = self.ready('set_video_visibility')
         command = refused_with('set_video_visibility', args)
         for answer in ('no', '', 'y'):
-            self.assertEqual(in_terminal(command, answer)[0], 1, answer)
+            with self.subTest(answer=answer):
+                code, shown = in_terminal(command, answer)
+                self.assertEqual(code, 1, shown)
         piped = subprocess.run(command, shell=True, input='yes\n', capture_output=True, text=True, timeout=60, env=child_env())
         self.assertEqual(piped.returncode, 2, piped.stderr)
         call_tool('set_video_visibility', args)
