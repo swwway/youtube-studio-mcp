@@ -5,6 +5,7 @@
   youtube-studio-mcp auth-finish 'http://localhost:8765/?state=..&code=..'
   youtube-studio-mcp status                             OAuth, quota, configured channel — no network
   youtube-studio-mcp whoami                             channel the token is authorized for (1 quota unit)
+  youtube-studio-mcp approve TOKEN                      your yes to a change, when the MCP client cannot ask you itself
 """
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ def main() -> int:
     af.add_argument('redirect_url')
     sub.add_parser('status')
     sub.add_parser('whoami')
+    sub.add_parser('approve').add_argument('token')
     a = ap.parse_args()
 
     if a.cmd == 'serve':
@@ -53,12 +55,35 @@ def main() -> int:
                               'quota': Store(cfg.db_path, cfg.daily_quota).quota_status()}, indent=1, ensure_ascii=False))
         elif a.cmd == 'whoami':
             return _whoami(cfg)
+        elif a.cmd == 'approve':
+            return _approve(cfg, a.token)
     except oauth.AuthRequired as e:
         print(f'AUTH: {e}', file=sys.stderr)
         return 2
     except ConfigError as e:
         print(f'CONFIG: {e}', file=sys.stderr)
         return 2
+    return 0
+
+
+def _approve(cfg, token: str) -> int:
+    from youtube_studio_mcp.core.store import Store
+    if not sys.stdin.isatty():
+        print('approve is for a person at a terminal: the answer is typed, not piped', file=sys.stderr)
+        return 2
+    store = Store(cfg.db_path, cfg.daily_quota)
+    question = store.question(token)
+    if not question:
+        print('nothing waits for an answer under this token: it is unknown, used or older than 30 minutes', file=sys.stderr)
+        return 3
+    print(''.join(c if c.isprintable() else ' ' for c in question))
+    if input('Type yes to allow it: ').strip().lower() != 'yes':
+        print('not allowed, nothing changes')
+        return 1
+    if not store.approve(token, question):
+        print('the question has changed meanwhile: run the command again', file=sys.stderr)
+        return 3
+    print('allowed once: the assistant can repeat its call now')
     return 0
 
 

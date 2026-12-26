@@ -6,6 +6,8 @@ rehearsal + human confirm; delete blocked; one channel. Results never contain to
 """
 from __future__ import annotations
 
+import shlex
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -15,12 +17,13 @@ from typing import Annotated, Any, Literal
 from anyio import to_thread
 from mcp.server.mcpserver import AcceptedElicitation, Context, Elicit, ElicitationResult, MCPServer, Resolve
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from mcp.types import Tool, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from youtube_studio_mcp.api_layer.oauth import AuthRequired, auth_status
 from youtube_studio_mcp.api_layer.youtube_client import ApiError, YouTubeClient
 from youtube_studio_mcp.core.config import Config, ConfigError, load_config
+from youtube_studio_mcp.core.locks import Busy, alone
 from youtube_studio_mcp.core.policy_gate import Decision, PolicyError, PolicyGate, Verdict
 from youtube_studio_mcp.core.seo import extract_chapters, fmt_ts, parse_ts, shift_chapters, validate_chapters
 from youtube_studio_mcp.core.store import QuotaExceeded, Store
@@ -44,7 +47,24 @@ LOCAL_READ = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 ADD_LOCAL = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
 NO_UNDO = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)
 
-mcp = MCPServer(
+
+class Server(MCPServer):
+    """An argument the tool does not have is an error. Dropped in silence, «dryrun» instead of «dry_run» would be a real edit."""
+
+    async def list_tools(self) -> list[Tool]:
+        return [t.model_copy(update={'input_schema': t.input_schema | {'additionalProperties': False}})
+                for t in await super().list_tools()]
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Context | None = None) -> Any:
+        for t in await self.list_tools():
+            known = t.input_schema.get('properties', {})
+            if t.name == name and (unknown := sorted(set(arguments) - set(known))):
+                raise ToolError(f'{name} has no argument {", ".join(map(repr, unknown))}. Nothing was done. '
+                                f'It takes: {", ".join(known) or "no arguments"}')
+        return await super().call_tool(name, arguments, context)
+
+
+mcp = Server(
     name='youtube-studio-mcp',
     instructions=(
         'One YouTube channel. Long-form (>180 s) stays unlisted or private unless the user started the server with '
@@ -163,9 +183,9 @@ def _policy(d: Decision) -> dict[str, Any]:
     return {'policy': d.as_dict()}
 
 
-# The library runs tools in threads, and a model may send several calls at once. The Google client is not thread-safe, and
-# two edits of one video would start from the same read: the later one would undo the earlier.
+# The library runs tools in threads, a model may send several calls at once, and the Google client is not thread-safe.
 _ONE_AT_A_TIME = threading.RLock()
+EDIT_WAIT_S = 60
 
 
 def _call(fn: Any, refused: Any = _policy) -> Any:
@@ -176,6 +196,16 @@ def _call(fn: Any, refused: Any = _policy) -> Any:
         return refused(e.decision)
     except (AuthRequired, ApiError, QuotaExceeded, ValueError, ConfigError) as e:
         raise ToolError(f'{type(e).__name__}: {e}') from None
+
+
+def _edit(fn: Callable[[], Any]) -> Any:
+    """The same for an edit. Two edits that start from the same read undo each other, and the other one may come from the
+    server of another session: hence a lock on the disk. It is taken first, so that waiting for it does not hold up reads."""
+    try:
+        with alone(_ready()[0].home / 'edits.lock', EDIT_WAIT_S):
+            return _call(fn)
+    except Busy as e:
+        raise ToolError(str(e)) from None
 
 
 async def _acall(fn: Callable[[], Any]) -> Any:
@@ -189,15 +219,28 @@ class Confirm(BaseModel):
 
 
 Question = Elicit[Confirm] | Confirm | Decision | None
-"""What a resolver below returns: a dialog, a yes from a client without dialogs, a refusal, or None: nothing to ask."""
+"""What a resolver below returns: a dialog, a yes given in the terminal, a refusal, or None: nothing to ask."""
 
 
-def _ask(ctx: Context, message: str) -> Elicit[Confirm] | Confirm:
-    """A dialog for the human. A client without dialogs has only its own tool approval: there the model's word counts."""
+def _approve_command(token: str) -> str:
+    cfg = _ready()[0]
+    usual = cfg.home == Path.home() / '.config' / 'youtube-studio-mcp'
+    home = '' if usual else f'YTS_HOME={shlex.quote(str(cfg.home.absolute()))} '
+    return f'{home}{shlex.quote(sys.executable)} -m youtube_studio_mcp.cli approve {token}'
+
+
+def _ask(ctx: Context, message: str, token: str) -> Question:
+    """A dialog for the human. In a client without dialogs the human answers in a terminal: the model's word is not a yes."""
     dialogs = ctx.client_capabilities.elicitation if ctx.client_capabilities else None
-    if dialogs is None or (dialogs.form is None and dialogs.url is not None):
+    if dialogs is not None and (dialogs.form is not None or dialogs.url is None):
+        return Elicit(message, Confirm)
+    store = _ready()[1]
+    if store.approved(token, message):
         return Confirm(confirm=True)
-    return Elicit(message, Confirm)
+    store.put_question(token, message)
+    return Decision(Verdict.NEEDS_CONFIRMATION, 'this client cannot show the user a dialog, so the user answers in a terminal. '
+                    f'Nothing was done. Ask the user to run this command, do not run it yourself: {_approve_command(token)} — '
+                    'then repeat this call with the same arguments')
 
 
 def _refusal(answer: ElicitationResult[Any]) -> Decision | None:
@@ -224,7 +267,7 @@ def _public_question(video_id: str, preview_token: str | None, ctx: Context, und
         fresh = store.peek_preview(preview_token, video_id, 'set_visibility', c.visibility_change(f, 'public', undo))
         if not (d := gate.check_visibility(f, 'public', confirm_public=True, preview_ok=fresh)).allowed:
             return d
-        return _ask(ctx, f'Make the {f.kind} video "{f.title}" ({fmt_ts(f.duration_s or 0)}) PUBLIC on YouTube?')
+        return _ask(ctx, f'Make the {f.kind} video "{f.title}" ({fmt_ts(f.duration_s or 0)}) PUBLIC on YouTube?', preview_token or '')
     return _call(question, refused=lambda d: d)
 
 
@@ -269,7 +312,7 @@ def _ask_studio_save(preview_token: str, mode: str, confirm: bool, ctx: Context)
         title = _saveable(p, confirm)['snippet'].get('title', '')
         plan = {k: v for k, v in p['params'].items() if k not in ('duration_s', 'chapters_after_cut', 'chapters_before', 'result_ms')}
         return _ask(ctx, f'Save this in YouTube Studio for "{title}"? A cut or a blur cannot be undone. '
-                         f'{p["action"].removeprefix("studio_")}: {plan}')
+                         f'{p["action"].removeprefix("studio_")}: {plan}', preview_token)
     return _call(question, refused=lambda d: d)
 
 
@@ -390,7 +433,7 @@ def update_video_metadata(video_id: str, title: str | None = None, description: 
     changes = {k: v for k, v in dict(title=title, description=description, tags=tags, category_id=category_id,
                                      default_language=default_language,
                                      default_audio_language=default_audio_language).items() if v is not None}
-    return _call(lambda: c.update_metadata(video_id, changes, dry_run=dry_run))
+    return _edit(lambda: c.update_metadata(video_id, changes, dry_run=dry_run))
 
 
 @mcp.tool(annotations=EDIT)
@@ -399,7 +442,7 @@ def set_video_chapters(video_id: str, chapters: list[Chapter], heading: str = 'C
     """Write chapters (timecodes) into the description, replacing old ones. Checks YouTube rules: 0:00 first,
     >= 3 chapters, each >= 10 s, inside the video. Returns a snapshot_id. 50 units."""
     _, _, _, c = _ready()
-    return _call(lambda: c.set_chapters(video_id, [ch.model_dump() for ch in chapters], heading=heading, dry_run=dry_run))
+    return _edit(lambda: c.set_chapters(video_id, [ch.model_dump() for ch in chapters], heading=heading, dry_run=dry_run))
 
 
 @mcp.tool(annotations=NO_UNDO)
@@ -407,14 +450,14 @@ def upload_thumbnail(video_id: str, image_path: str, dry_run: bool = False) -> d
     """Set a custom thumbnail from a local JPEG/PNG (<= 2 MB, 1280x720 recommended). The previous one cannot be put back
     here. 50 units."""
     _, _, _, c = _ready()
-    return _call(lambda: c.upload_thumbnail(video_id, image_path, dry_run=dry_run))
+    return _edit(lambda: c.upload_thumbnail(video_id, image_path, dry_run=dry_run))
 
 
 @mcp.tool(annotations=NO_UNDO)
 def upload_caption(video_id: str, file_path: str, language: str, name: str = '', dry_run: bool = False) -> dict[str, Any]:
     """Add a caption track from a local .srt/.vtt/.sbv file. 400 units."""
     _, _, _, c = _ready()
-    return _call(lambda: c.upload_caption(video_id, file_path, language, name, dry_run=dry_run))
+    return _edit(lambda: c.upload_caption(video_id, file_path, language, name, dry_run=dry_run))
 
 
 @mcp.tool(annotations=NO_UNDO)
@@ -427,7 +470,7 @@ def set_video_visibility(video_id: str, privacy: Literal['unlisted', 'private', 
     _, _, _, c = _ready()
     if refusal := _refusal(answer):
         return _policy(refusal)
-    return _call(lambda: c.set_visibility(video_id, privacy, confirm_public=answer.data is not None,
+    return _edit(lambda: c.set_visibility(video_id, privacy, confirm_public=answer.data is not None,
                                           preview_token=preview_token, dry_run=dry_run))
 
 
@@ -436,14 +479,14 @@ def create_playlist(title: str, description: str = '', privacy: Literal['unliste
                     dry_run: bool = False) -> dict[str, Any]:
     """New unlisted/private playlist (public playlists are a manual decision). 50 units."""
     _, _, _, c = _ready()
-    return _call(lambda: c.create_playlist(title, description, privacy, dry_run=dry_run))
+    return _edit(lambda: c.create_playlist(title, description, privacy, dry_run=dry_run))
 
 
 @mcp.tool(annotations=EDIT)
 def add_video_to_playlist(video_id: str, playlist_id: str, dry_run: bool = False) -> dict[str, Any]:
     """Add a channel video to a channel playlist. A non-public video never goes into a public playlist. 50 units."""
     _, _, _, c = _ready()
-    return _call(lambda: c.add_to_playlist(video_id, playlist_id, dry_run=dry_run))
+    return _edit(lambda: c.add_to_playlist(video_id, playlist_id, dry_run=dry_run))
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
@@ -474,7 +517,7 @@ def rollback_video_metadata(snapshot_id: int, dry_run: bool = False, confirm_pub
     _, _, _, c = _ready()
     if refusal := _refusal(answer):
         return _policy(refusal)
-    return _call(lambda: c.rollback(snapshot_id, dry_run=dry_run, confirm_public=answer.data is not None,
+    return _edit(lambda: c.rollback(snapshot_id, dry_run=dry_run, confirm_public=answer.data is not None,
                                     preview_token=preview_token))
 
 

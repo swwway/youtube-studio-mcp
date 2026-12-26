@@ -45,6 +45,12 @@ def call_tool(name: str, args: dict[str, Any], **client: Any) -> Any:
     return asyncio.run(run())
 
 
+async def yes(ctx: Any, params: Any) -> Any:
+    """A client with dialogs whose human agrees: `elicitation_callback=yes`."""
+    from mcp.types import ElicitResult
+    return ElicitResult(action='accept', content={'confirm': True})
+
+
 CH = 'UCaaaaaaaaaaaaaaaaaaaaaa'
 OTHER = 'UCbbbbbbbbbbbbbbbbbbbbbb'
 

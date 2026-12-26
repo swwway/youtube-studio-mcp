@@ -55,6 +55,11 @@ CREATE TABLE IF NOT EXISTS previews(
   rehearsed_at REAL,
   used_at REAL
 );
+CREATE TABLE IF NOT EXISTS questions(
+  token TEXT PRIMARY KEY,
+  text TEXT NOT NULL,
+  approved_at REAL
+);
 """
 
 
@@ -225,3 +230,21 @@ class Store:
         row = self.db.execute('SELECT * FROM previews WHERE token = ?', (token,)).fetchone()
         return bool(row and row['used_at'] is None and row['video_id'] == video_id and row['action'] == action
                     and row['params'] == _canon(params) and time.time() - row['created_at'] <= PREVIEW_TTL_S)
+
+    # ---- questions for a human at a terminal (clients without dialogs) ----
+    def put_question(self, token: str, text: str) -> None:
+        self.db.execute('INSERT OR REPLACE INTO questions(token, text) VALUES (?, ?)', (token, text))
+
+    def question(self, token: str) -> str | None:
+        """What waits for a yes under this token, while its preview is fresh and unused."""
+        row = self.db.execute('SELECT text FROM questions WHERE token = ?', (token,)).fetchone()
+        return row['text'] if row and self.get_preview(token) else None
+
+    def approve(self, token: str, text: str) -> bool:
+        """A yes to exactly this text: the server may have put another question since it was shown."""
+        return self.db.execute('UPDATE questions SET approved_at = ? WHERE token = ? AND text = ?',
+                               (time.time(), token, text)).rowcount == 1
+
+    def approved(self, token: str, text: str) -> bool:
+        return self.db.execute('SELECT 1 FROM questions WHERE token = ? AND text = ? AND approved_at IS NOT NULL',
+                               (token, text)).fetchone() is not None

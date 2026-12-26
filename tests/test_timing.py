@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from fakes import call_tool, make_client, video
+from fakes import call_tool, make_client, video, yes
 
 from youtube_studio_mcp import server
 from youtube_studio_mcp.core.timing import after_cuts, fmt_ms, merge_spans, parse_ms
@@ -48,7 +48,8 @@ class CutPlans(unittest.TestCase):
         async def run_cuts(*args):
             return {'saved': True}
         with patch.object(server, '_studio', studio), patch.object(server, 'run_cuts', run_cuts):
-            return call_tool('studio_apply_editor_changes', {'preview_token': plan['preview_token'], 'mode': 'apply', 'confirm': True}).structured_content
+            return call_tool('studio_apply_editor_changes', {'preview_token': plan['preview_token'], 'mode': 'apply', 'confirm': True},
+                             elicitation_callback=yes).structured_content
 
     def test_milliseconds_reach_the_plan(self) -> None:
         plan = self.plan(('5:10.250', '7:00.750'))

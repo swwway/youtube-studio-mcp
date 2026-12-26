@@ -7,7 +7,7 @@ import math
 import unittest
 from unittest.mock import patch
 
-from fakes import FakeTime, call_tool, make_client, video
+from fakes import FakeTime, call_tool, make_client, video, yes
 from mcp.server.mcpserver.exceptions import ToolError
 
 from youtube_studio_mcp.studio_browser import blur, editor, preview
@@ -336,7 +336,7 @@ class PlanTool(unittest.TestCase):
                 if rehearsal:
                     call_tool('studio_apply_editor_changes', {'preview_token': plan['preview_token']})
                 out = call_tool('studio_apply_editor_changes', {'preview_token': plan['preview_token'], 'mode': 'apply',
-                                                                'confirm': True}).structured_content
+                                                                'confirm': True}, elicitation_callback=yes).structured_content
                 self.assertEqual(out.get('policy', {}).get('verdict'), None if opens else 'NEEDS_CONFIRMATION')
 
     def test_plan_for_another_length_is_refused(self):
@@ -348,7 +348,8 @@ class PlanTool(unittest.TestCase):
         c.store.mark_rehearsed(token)
         shorter = video('episodevid1', 'PT1M')
         with patch.object(c, 'get_video', lambda *a, **k: shorter):
-            out = call_tool('studio_apply_editor_changes', {'preview_token': token, 'mode': 'apply', 'confirm': True})
+            out = call_tool('studio_apply_editor_changes', {'preview_token': token, 'mode': 'apply', 'confirm': True},
+                            elicitation_callback=yes)
         self.assertTrue(out.is_error)
         self.assertIn('make a new plan', out.content[0].text)
 
@@ -363,7 +364,8 @@ class PlanTool(unittest.TestCase):
         async def run_cuts(s, vid, cuts, mode, duration_s):
             return {'state': 'processing'}
         with patch.object(mcp_server, '_studio', studio), patch.object(mcp_server, 'run_cuts', run_cuts):
-            out = call_tool('studio_apply_editor_changes', {'preview_token': token, 'mode': 'apply', 'confirm': True})
+            out = call_tool('studio_apply_editor_changes', {'preview_token': token, 'mode': 'apply', 'confirm': True},
+                            elicitation_callback=yes)
         self.assertEqual(out.structured_content, {'state': 'processing', 'saved': False, 'video_id': 'episodevid1'})
 
     def test_after_a_studio_save_the_video_is_read_again_and_there_is_nothing_to_undo(self):
@@ -382,7 +384,8 @@ class PlanTool(unittest.TestCase):
                         raise ToolError('no screenshot')
                     return {'saved': True}
                 with patch.object(mcp_server, '_studio', studio), patch.object(mcp_server, 'run_blurs', run_blurs):
-                    out = call_tool('studio_apply_editor_changes', {'preview_token': token, 'mode': 'apply', 'confirm': True})
+                    out = call_tool('studio_apply_editor_changes', {'preview_token': token, 'mode': 'apply', 'confirm': True},
+                            elicitation_callback=yes)
                 self.assertEqual(out.is_error, breaks)
                 if not breaks:
                     self.assertEqual(out.structured_content.pop('verify')[:33], 'a blur does not change the length')

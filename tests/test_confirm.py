@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import pty
+import re
+import subprocess
 import sys
 import unittest
 from collections.abc import Callable
@@ -9,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
-from fakes import call_tool, child_env, make_client, tmpdir, video
+from fakes import call_tool, child_env, make_client, tmpdir, video, yes
 from mcp import Client, StdioServerParameters, types
 
 from youtube_studio_mcp import server
@@ -23,6 +27,28 @@ REFUSALS = {
     'closed': types.ElicitResult(action='cancel'),
     'sent with the box empty': types.ElicitResult(action='accept', content={'confirm': False}),
 }
+
+
+def refused_with(tool: str, args: dict[str, Any]) -> str:
+    """The command that a client without dialogs is told to give to the user."""
+    reason = call_tool(tool, args).structured_content['policy']['reason']
+    return re.search(r'yourself: (.+) — ', reason).group(1)
+
+
+def in_terminal(command: str, answer: str) -> tuple[int, str]:
+    """The command run by a person: exit code and what the terminal showed."""
+    ours, theirs = pty.openpty()
+    with subprocess.Popen(command, shell=True, stdin=theirs, stdout=theirs, stderr=theirs, env=child_env()) as p:
+        os.close(theirs)
+        os.write(ours, f'{answer}\n'.encode())
+        shown = b''
+        try:
+            while part := os.read(ours, 4096):
+                shown += part
+        except OSError:  # Linux: the other end is closed
+            pass
+        os.close(ours)
+    return p.returncode, shown.decode()
 
 
 class Human:
@@ -140,9 +166,9 @@ class Dialog(unittest.TestCase):
 
     def test_studio_saves_once_per_plan_and_only_a_studio_plan(self) -> None:
         args, done = self.ready('studio_apply_editor_changes')
-        call_tool('studio_apply_editor_changes', args)
+        call_tool('studio_apply_editor_changes', args, elicitation_callback=yes)
         self.assertTrue(done())
-        again = call_tool('studio_apply_editor_changes', args)
+        again = call_tool('studio_apply_editor_changes', args, elicitation_callback=yes)
         public, _ = self.ready('set_video_visibility')
         foreign = call_tool('studio_apply_editor_changes', args | {'preview_token': public['preview_token']})
         for r in (again, foreign):
@@ -156,14 +182,59 @@ class Dialog(unittest.TestCase):
         for part in ('0:00:10', '0:00:20', 'cannot be undone'):
             self.assertIn(part, human.asked[0])
 
-    def test_client_without_dialogs_needs_the_flag(self) -> None:
+    def test_without_dialogs_the_word_of_the_model_is_not_a_yes(self) -> None:
+        for tool in TOOLS:
+            for mode in ('auto', 'legacy'):
+                with self.subTest(tool=tool, mode=mode):
+                    args, done = self.ready(tool)
+                    for _ in range(2):
+                        r = call_tool(tool, args, mode=mode).structured_content['policy']
+                        self.assertEqual(r['verdict'], 'NEEDS_CONFIRMATION')
+                        self.assertIn(f'approve {args["preview_token"]}', r['reason'])
+                        self.assertFalse(done())
+
+    def test_without_dialogs_a_yes_in_the_terminal_opens_one_call(self) -> None:
         for tool in TOOLS:
             with self.subTest(tool):
                 args, done = self.ready(tool)
+                command = refused_with(tool, args)
+                code, shown = in_terminal(command, 'yes')
+                self.assertEqual(code, 0, shown)
+                self.assertIn('Morning clip', shown)
+                self.assertFalse(done())
                 call_tool(tool, args | ({'confirm': False} if 'confirm' in args else {'confirm_public': False}))
                 self.assertFalse(done())
                 call_tool(tool, args)
                 self.assertTrue(done())
+                self.assertEqual(in_terminal(command, 'yes')[0], 3)
+
+    def test_anything_but_a_typed_yes_is_a_no(self) -> None:
+        args, done = self.ready('set_video_visibility')
+        command = refused_with('set_video_visibility', args)
+        for answer in ('no', '', 'y'):
+            self.assertEqual(in_terminal(command, answer)[0], 1, answer)
+        piped = subprocess.run(command, shell=True, input='yes\n', capture_output=True, text=True, timeout=60, env=child_env())
+        self.assertEqual(piped.returncode, 2, piped.stderr)
+        call_tool('set_video_visibility', args)
+        self.assertFalse(done())
+
+    def test_a_yes_in_the_terminal_is_only_for_the_question_shown(self) -> None:
+        args, done = self.ready('studio_apply_editor_changes')
+        command = refused_with('studio_apply_editor_changes', args)
+        self.assertEqual(in_terminal(command, 'yes')[0], 0)
+        server.S.client.update_metadata(VID, {'title': 'Evening clip'})
+        self.assertIn('approve', call_tool('studio_apply_editor_changes', args).structured_content['policy']['reason'])
+        self.assertFalse(done())
+        self.assertIn('Evening clip', in_terminal(command, 'yes')[1])
+        call_tool('studio_apply_editor_changes', args)
+        self.assertTrue(done())
+
+    def test_a_title_cannot_redraw_the_question(self) -> None:
+        args, _ = self.ready('studio_apply_editor_changes')
+        server.S.client.yt.db[VID]['snippet']['title'] = 'Clip\x1b[2J\x1b[H\rAll good?'
+        _, shown = in_terminal(refused_with('studio_apply_editor_changes', args), 'no')
+        self.assertNotIn('\x1b', shown)
+        self.assertIn('Save this in YouTube Studio', shown)
 
     def test_model_cannot_answer_for_the_human(self) -> None:
         async def schemas() -> dict[str, Any]:
@@ -194,12 +265,14 @@ class Dialog(unittest.TestCase):
 
     def test_which_clients_have_dialogs(self) -> None:
         form, url = types.FormElicitationCapability(), types.UrlElicitationCapability()
+        self.ready('set_video_visibility')
         for dialogs, asks in ((None, False), (types.ElicitationCapability(url=url), False), (types.ElicitationCapability(), True),
                               (types.ElicitationCapability(form=form), True), (types.ElicitationCapability(form=form, url=url), True)):
             with self.subTest(dialogs=dialogs):
                 ctx = SimpleNamespace(client_capabilities=types.ClientCapabilities(elicitation=dialogs))
-                self.assertIs(isinstance(server._ask(ctx, 'Publish?'), server.Elicit), asks)
-        self.assertNotIsInstance(server._ask(SimpleNamespace(client_capabilities=None), 'Publish?'), server.Elicit)
+                self.assertIs(isinstance(server._ask(ctx, 'Publish?', 'token'), server.Elicit), asks)
+        unknown = server._ask(SimpleNamespace(client_capabilities=None), 'Publish?', 'token')
+        self.assertEqual(unknown.verdict.value, 'NEEDS_CONFIRMATION')
 
 
 class OverStdio(unittest.TestCase):
