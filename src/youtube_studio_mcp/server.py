@@ -69,7 +69,7 @@ mcp = Server(
     instructions=(
         'One YouTube channel. Long-form (>180 s) stays unlisted or private unless the user started the server with '
         'YTS_ALLOW_PUBLIC_LONGFORM=1. Going public: set_video_visibility dry_run=true -> show the user -> call again '
-        'with confirm_public=true and the preview_token. Studio tools exist only with YTS_ENABLE_STUDIO=1: *_plan -> '
+        'with confirm_public=true and the preview_token; the server then asks the user itself. Studio tools exist only with YTS_ENABLE_STUDIO=1: *_plan -> '
         'studio_apply_editor_changes mode=rehearse (no save, screenshot) -> the user says yes -> mode=apply '
         'confirm=true; blur: studio_frames (grid) -> studio_find_moment -> studio_blur_plan. Local files (YTS_ENABLE_EDITING=1): file_inspect -> '
         'file_find_moments -> file_render -> file_render_status -> studio_upload_video. delete_video is blocked. An edit that can be undone '

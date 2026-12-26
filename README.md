@@ -8,14 +8,18 @@ It is built around one worry: an agent should not be able to publish, delete or 
 
 - **One channel.** Every call is checked against `YOUTUBE_CHANNEL_ID`. Any other channel is refused.
 - **Going public takes a human.** A dry run returns a single-use preview token, and with it the server asks you in a
-  dialog. If your MCP client has no dialogs, the server can only trust the model that you agreed, so keep tool approval on
-  ([SECURITY.md](SECURITY.md)). Videos longer than 3 minutes stay unlisted or private unless you turn that rule off.
+  dialog. If your MCP client has no dialogs, the server refuses and gives you a command to run in your own terminal: it
+  shows the question and waits for your `yes`. The model's word is not enough. Videos longer than 3 minutes stay unlisted or
+  private unless you turn that rule off.
 - **Edits can be undone.** The previous title, description, tags, category, languages and visibility go into a local SQLite
   file first, and the edit returns a `snapshot_id`. `rollback_video_metadata` takes it and puts back only what that edit
   changed. Undoing a title never reopens a video that you have hidden since and does not touch a description you have
   rewritten. Going back to public follows the rule above. Not restored: thumbnails, captions, playlists, a cancelled
   publish schedule, and cuts, blurs, cards and end screens saved in Studio.
-- **Its edits do not undo each other.** YouTube shows a change minutes late, so for 15 minutes the server puts its last
+- **A misspelled argument is an error.** An unknown argument name stops the call before anything is done, so a typo cannot
+  turn a dry run into a real edit.
+- **Its edits do not undo each other.** Every open client session runs its own copy of the server; they edit one at a time.
+  YouTube shows a change minutes late, so for 15 minutes the server puts its last
   edit over an outdated answer. It cannot do that for a change made elsewhere: leave 15 minutes between an edit in Studio
   and one here, whichever comes first. Otherwise the server may not see your change, and its edit would undo it.
 - **Deleting is blocked.** There is no way to delete a video through this server.
@@ -45,6 +49,12 @@ claude mcp add youtube-studio -e YOUTUBE_CHANNEL_ID=UCxxxxxxxxxxxxxxxxxxxxxx -- 
 ```
 
 Other MCP clients: command `youtube-studio-mcp`, argument `serve`, transport stdio.
+
+**As a bundle.** A client that opens MCP bundles (`.mcpb`, for example Claude Desktop) can install the file from
+[Releases](https://github.com/swwway/youtube-studio-mcp/releases) instead; it asks for the channel ID itself and needs no Python
+set up by you. Steps 1 and 2 stay the same. The commands of step 2 then run without installing anything if you have
+[uv](https://docs.astral.sh/uv/): put `uvx --from git+https://github.com/swwway/youtube-studio-mcp youtube-studio-mcp` in place of
+`~/.venvs/youtube-studio-mcp/bin/youtube-studio-mcp`.
 
 ## Tools
 

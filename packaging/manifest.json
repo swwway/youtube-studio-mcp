@@ -1,0 +1,80 @@
+{
+  "manifest_version": "0.4",
+  "name": "youtube-studio-mcp",
+  "display_name": "YouTube Studio MCP (Aspthea)",
+  "version": "0.0.0",
+  "description": "One YouTube channel: analytics, titles, chapters, captions, video edits. Going public asks you first",
+  "long_description": "Looks after one YouTube channel: analytics, titles, descriptions, chapters, captions, thumbnails, playlists. Optionally edits video files and published videos.\n\nGoing public takes your yes, deleting is blocked, text edits can be undone. **Needs your own Google OAuth client first:** see docs/OAUTH_SETUP.md in the repository.\n\nUnofficial. Not affiliated with Google or YouTube.",
+  "author": {
+    "name": "Aspthea",
+    "url": "https://aspthea.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/swwway/youtube-studio-mcp.git"
+  },
+  "homepage": "https://aspthea.com",
+  "documentation": "https://github.com/swwway/youtube-studio-mcp#readme",
+  "support": "https://github.com/swwway/youtube-studio-mcp/issues",
+  "server": {
+    "type": "uv",
+    "entry_point": "serve.py",
+    "mcp_config": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "${__dirname}",
+        "--locked",
+        "serve.py"
+      ],
+      "env": {
+        "YOUTUBE_CHANNEL_ID": "${user_config.channel_id}",
+        "YTS_ENABLE_EDITING": "${user_config.editing}",
+        "YTS_ENABLE_STUDIO": "${user_config.studio}"
+      }
+    }
+  },
+  "tools_generated": true,
+  "keywords": [
+    "youtube",
+    "youtube-studio",
+    "youtube-analytics",
+    "video-editing"
+  ],
+  "license": "MIT",
+  "privacy_policies": [
+    "https://policies.google.com/privacy"
+  ],
+  "compatibility": {
+    "platforms": [
+      "darwin",
+      "linux"
+    ],
+    "runtimes": {
+      "python": ">=3.10"
+    }
+  },
+  "user_config": {
+    "channel_id": {
+      "type": "string",
+      "title": "Channel ID",
+      "description": "The only channel the server works with. Starts with UC, see youtube.com/account_advanced",
+      "required": true
+    },
+    "editing": {
+      "type": "boolean",
+      "title": "Edit video files",
+      "description": "Cut, blur and join files on this computer. Needs ffmpeg",
+      "default": false,
+      "required": false
+    },
+    "studio": {
+      "type": "boolean",
+      "title": "Edit published videos",
+      "description": "Works the YouTube Studio page in a Chrome you started and signed in to. YouTube's terms may not allow it: read docs/STUDIO.md first",
+      "default": false,
+      "required": false
+    }
+  }
+}

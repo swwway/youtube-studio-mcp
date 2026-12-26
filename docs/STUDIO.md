@@ -33,8 +33,8 @@ you are done. The server accepts loopback addresses only.
 2. `studio_apply_editor_changes` with `mode="rehearse"` does every step, reads every field back, takes a screenshot and
    closes the tab without saving.
 3. You look at the screenshot.
-4. The same tool with `mode="apply"` and `confirm=true` asks you in a dialog if your MCP client has them, repeats the steps
-   and saves. Without a finished rehearsal it refuses. If a value differs from the plan, it stops before Save.
+4. The same tool with `mode="apply"` and `confirm=true` asks you in a dialog, or for a `yes` in your terminal if your
+   MCP client has no dialogs, then repeats the steps and saves. Without a finished rehearsal it refuses. If a value differs from the plan, it stops before Save.
 
 An info card finds its video by the exact title. If two of your videos have the same title, the tool stops.
 
