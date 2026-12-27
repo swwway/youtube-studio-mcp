@@ -7,6 +7,7 @@ Services are injectable so tests run on fakes without network.
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -96,6 +97,26 @@ def _lost(e: Exception) -> bool:
 def _transport(e: Exception) -> bool:
     """Broken off, or the sign-in could not be renewed for the same reason."""
     return _lost(e) or type(e).__name__ == 'TransportError'
+
+
+class _UploadWire:
+    """Watches what an upload really sends. The library decides by itself when the last piece goes: after a break it asks for
+    the position and sends on in the same call. `last` is called before every last piece; `doubt` is lifted only by a refusal
+    of that very piece."""
+
+    def __init__(self, http: Any, last: Callable[[], None]):
+        self.http, self.last, self.doubt = http, last, False
+
+    def request(self, uri: str, method: str = 'GET', body: Any = None, headers: Any = None, **more: Any) -> Any:
+        sent = re.fullmatch(r'bytes \d+-(\d+)/(\d+)', (headers or {}).get('Content-Range', ''))
+        if not sent or int(sent[1]) + 1 < int(sent[2]):
+            return self.http.request(uri, method=method, body=body, headers=headers, **more)
+        self.last()
+        before, self.doubt = self.doubt, True
+        resp, content = self.http.request(uri, method=method, body=body, headers=headers, **more)
+        if 400 <= int(resp.status) < 500 and int(resp.status) not in (408, 429):
+            self.doubt = before
+        return resp, content
 
 
 def _rows(resp: dict[str, Any]) -> list[dict[str, Any]]:
@@ -462,6 +483,11 @@ class YouTubeClient:
     def _upload_mark(self, title: str) -> str:
         return self._key(f'upload:{norm_title(title)}')
 
+    def check_not_just_sent(self, title: str) -> None:
+        if self.store.cache_get(self._upload_mark(title)):
+            raise PolicyError(Decision(Verdict.BLOCK, f'a file titled «{title}» was sent whole less than 15 min ago, and YouTube may '
+                                       'not list it yet: look at list_videos(fresh=true) before you send it again'))
+
     def plan_upload(self, file_path: str, title: str, privacy: str, description: str = '') -> dict[str, Any]:
         self.my_channel()
         if not Path(file_path).is_absolute():
@@ -475,9 +501,7 @@ class YouTubeClient:
             raise PolicyError(Decision(Verdict.BLOCK, '; '.join(problems)))
         if problems := problems or validate_snippet(title, description, []):
             raise ValueError('; '.join(problems))
-        if self.store.cache_get(self._upload_mark(title)):
-            raise PolicyError(Decision(Verdict.BLOCK, f'a file titled «{title}» was sent whole less than 15 min ago, and YouTube may '
-                                       'not list it yet: look at list_videos(fresh=true) before you send it again'))
+        self.check_not_just_sent(title)
         self.store.ensure_upload()
         return {'file': str(path), 'size_bytes': path.stat().st_size, 'title': title, 'privacy': privacy,
                 'description': description}
@@ -493,8 +517,7 @@ class YouTubeClient:
             'status': {'privacyStatus': plan['privacy'], 'selfDeclaredMadeForKids': made_for_kids}})
         mark, ok = self._upload_mark(plan['title']), False
         try:
-            answer = self._send_pieces(request, plan['size_bytes'], tick,
-                                       lambda: self.store.cache_put(mark, True, RECENT_WRITE_TTL))
+            answer = self._send_pieces(request, tick, lambda: self.store.cache_put(mark, True, RECENT_WRITE_TTL))
             ok = True
         except NoAnswer:
             raise
@@ -507,31 +530,30 @@ class YouTubeClient:
         return answer
 
     @staticmethod
-    def _send_pieces(request: Any, size: int, tick: Callable[[], None], last: Callable[[], None]) -> dict[str, Any]:
+    def _send_pieces(request: Any, tick: Callable[[], None], last: Callable[[], None]) -> dict[str, Any]:
         """After a break the library asks YouTube how much has arrived and goes on from there, in the same upload: no second
         video. There is a video only after the last piece, so only from then on a missing answer leaves a doubt."""
-        failures, ended, doubt = 0, False, False
+        failures, wire = 0, _UploadWire(request.http, last)
         while True:
             tick()
             before = request.resumable_progress
-            if not ended and before + UPLOAD_CHUNK >= size:
-                ended = True
-                last()
             try:
-                _, answer = request.next_chunk()
-                if answer:
+                _, answer = request.next_chunk(http=wire)
+                if isinstance(answer, dict) and answer.get('id'):
                     return answer
-                if request.resumable_progress > before:
+                if answer is not None:
+                    text, failures = 'YouTube answered without the id of the video', len(UPLOAD_PAUSES_S)
+                elif request.resumable_progress > before:
                     failures = 0
                     continue
-                text = 'YouTube takes no more of the file'
+                else:
+                    text = 'YouTube takes no more of the file'
             except Exception as e:
                 text = _http_error(e) if hasattr(e, 'resp') else f'no answer from YouTube ({type(e).__name__}: {e})'
-                doubt = doubt or ended and _transport(e)
                 if not _transport(e):
                     failures = len(UPLOAD_PAUSES_S)
             if failures == len(UPLOAD_PAUSES_S):
-                if doubt:
+                if wire.doubt:
                     raise NoAnswer(f'{text}. The whole file was sent, so the video may be on the channel: look at '
                                    'list_videos(fresh=true) before you repeat it')
                 raise ApiError(f'{text}. The upload did not finish: there is no new video on the channel')

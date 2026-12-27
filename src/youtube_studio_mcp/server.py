@@ -923,6 +923,7 @@ async def studio_upload_video(file_path: str, title: str, privacy: Literal['unli
             if any('duplicate' in p or 'public' in p for p in problems):
                 raise PolicyError(Decision(Verdict.BLOCK, '; '.join(problems)))
             raise ValueError('; '.join(problems))
+        c.check_not_just_sent(title)
         return {'file': str(path), 'size_bytes': path.stat().st_size, 'title': title.strip(), 'privacy': privacy}
     plan = await _acall(check)
     if 'policy' in plan or dry_run:

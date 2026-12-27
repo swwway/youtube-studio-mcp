@@ -17,6 +17,7 @@ from googleapiclient.discovery import build
 from youtube_studio_mcp import server
 from youtube_studio_mcp.api_layer import youtube_client
 from youtube_studio_mcp.core.locks import alone
+from youtube_studio_mcp.core.policy_gate import PolicyError
 from youtube_studio_mcp.core.store import UPLOADS_PER_DAY
 
 CHUNK = 256 * 1024
@@ -30,6 +31,7 @@ class Wire:
         self.fake, self.got, self.made, self.body = fake, b'', 0, {}
         self.trouble: dict[int, Any] = {}
         self.pieces, self.started, self.privacy = 0, 0, None
+        self.silent_queries = 0
 
     def request(self, uri: str, method: str = 'GET', body: Any = None, headers: Any = None, **_: Any) -> Any:
         if method == 'POST':
@@ -37,10 +39,13 @@ class Wire:
             self.body, self.got = json.loads(body), b''
             return httplib2.Response({'status': 200, 'location': 'https://upload.example/session'}), b''
         if headers['Content-Range'].startswith('bytes */'):
+            if self.silent_queries:
+                self.silent_queries -= 1
+                raise socket.timeout('timed out')
             return self.state(int(headers['Content-Range'].rsplit('/', 1)[1]))
         self.pieces += 1
         what = self.trouble.pop(self.pieces, None)
-        if what is None or what == 'answer lost':
+        if what in (None, 'answer lost', 'unreadable', 'no id', 'taken, 503'):
             self.got += body.read(CHUNK) if hasattr(body, 'read') else body
         size = int(headers['Content-Range'].rsplit('/', 1)[1])
         if what == 'answer lost':
@@ -48,6 +53,9 @@ class Wire:
             raise socket.timeout('timed out')
         if isinstance(what, Exception):
             raise what
+        if what in ('unreadable', 'no id', 'taken, 503'):
+            self.state(size)
+            return httplib2.Response({'status': 503 if '503' in what else 200}), b'<html>' if what == 'unreadable' else b'{}'
         if isinstance(what, int):
             return httplib2.Response({'status': what}), b'{"error": {"message": "sorry", "errors": [{"reason": "uploadLimitExceeded"}]}}'
         return self.state(size)
@@ -139,6 +147,57 @@ class Upload(unittest.TestCase):
         self.assertIn('may be on the channel', r.content[0].text)
         self.assertEqual(self.upload().structured_content['policy']['verdict'], 'BLOCK')
         self.assertEqual(self.wire.started, 1)
+
+    def test_the_last_piece_is_seen_whenever_the_library_sends_it(self) -> None:
+        """After a break the library sends the next piece in the call that asks for the position."""
+        lost = 'answer lost'
+        for pieces, trouble, silent in ((2, {1: lost, 2: lost}, 1), (3, {2: lost, 3: lost}, 1), (2, {1: lost, 2: 'taken, 503'}, 1),
+                                        (2, {1: lost, 2: 'unreadable'}, 0), (1, {1: 'unreadable'}, 0), (1, {1: 'no id'}, 0),
+                                        (1, {1: lost, 2: 404}, 0)):
+            with self.subTest(pieces=pieces, trouble=trouble):
+                self.setUp()
+                self.file.write_bytes(b'x' * (CHUNK * pieces - 10))
+                self.wire.trouble, self.wire.silent_queries = dict(trouble), silent
+                self.fake_state_is_silent_once_made()
+                r = self.upload()
+                self.assertTrue(r.is_error, r.content)
+                self.assertIn('may be on the channel', r.content[0].text)
+                self.fake.db.pop(NEW, None)
+                self.assertEqual(self.upload().structured_content['policy']['verdict'], 'BLOCK')
+                self.assertEqual((self.wire.made, self.wire.started), (1, 1))
+
+    def fake_state_is_silent_once_made(self) -> None:
+        """YouTube has the video, and nothing it says about it arrives any more."""
+        real = self.wire.request
+
+        def request(uri: str, method: str = 'GET', body: Any = None, headers: Any = None, **more: Any) -> Any:
+            if self.wire.made and (headers or {}).get('Content-Range', '').startswith('bytes */'):
+                raise socket.timeout('timed out')
+            return real(uri, method=method, body=body, headers=headers, **more)
+        self.wire.request = request
+
+    def test_a_kill_after_the_last_piece_leaves_the_mark(self) -> None:
+        self.wire.trouble = {1: 'answer lost'}
+        self.file.write_bytes(b'x' * (CHUNK * 2 - 10))
+        real = self.wire.request
+
+        def killed(uri: str, method: str = 'GET', **kw: Any) -> Any:
+            out = real(uri, method=method, **kw)
+            if self.wire.made:
+                raise KeyboardInterrupt
+            return out
+        self.wire.request = killed
+        with self.assertRaises(KeyboardInterrupt):
+            self.client.send_video(self.client.plan_upload(str(self.file), 'Episode 14', 'private'), False)
+        self.fake.db.pop(NEW)
+        with self.assertRaises(PolicyError):
+            self.client.plan_upload(str(self.file), 'Episode 14', 'private')
+
+    def test_the_way_through_studio_sees_the_doubt_too(self) -> None:
+        self.wire.trouble = {n: socket.timeout('timed out') for n in (3, 4, 5)}
+        self.upload()
+        r = call_tool('studio_upload_video', {'file_path': str(self.file), 'title': 'Episode 14', 'dry_run': True})
+        self.assertEqual(r.structured_content['policy']['verdict'], 'BLOCK')
 
     def test_a_refusal_after_a_doubt_is_still_a_doubt(self) -> None:
         self.wire.trouble = {3: socket.timeout('timed out'), 4: 404}

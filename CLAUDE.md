@@ -34,7 +34,7 @@ tests, makes the GitHub release with the `.mcpb` and publishes the card to the M
 - Read-modify-write starts from `_base()`, not `get_video()`: YouTube serves stale reads for minutes after a write. It ends
   in `_update()`, which remembers the write even when its answer is lost.
 - The privacy of an upload has no default at any level: `videos.insert` without it makes the video public.
-- An upload goes on after a break only through `next_chunk()` of the same request. «May be on the channel» is said from the last piece on.
+- An upload goes on after a break only through `next_chunk()` of the same request. What was sent is seen by `_UploadWire`, not guessed from the progress: «may be on the channel» is said from the last piece on.
 - `call` has no option that says yes for the user. `cli.main(said_yes=True)` is for a wrapper that has asked them.
 - We do not retry any other insert: without an answer it may have been done. (httplib2 still sends it once more when the
   connection breaks before the first byte of the answer.)
