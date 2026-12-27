@@ -15,7 +15,8 @@ class Busy(Exception):
 
 @contextmanager
 def alone(path: Path, wait_s: float, waiting: Callable[[], None] = lambda: None) -> Iterator[None]:
-    """`waiting` is called once if somebody else is first. The system drops the lock together with the process, so a killed server leaves nothing locked."""
+    """`waiting` is called once if somebody else is first. The system drops the lock together with the process, so a killed
+    server leaves nothing locked."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
     try:
         deadline, told = time.monotonic() + wait_s, False
