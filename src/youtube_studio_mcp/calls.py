@@ -133,8 +133,8 @@ def _finish(work: Any, *args: Any) -> int:
     try:
         return anyio.run(work, *args)
     except Exception as e:
-        cause: BaseException = e
-        while isinstance(cause, BaseExceptionGroup):
+        cause: Any = e
+        while getattr(cause, 'exceptions', None):  # BaseExceptionGroup has no name in Python 3.10
             cause = cause.exceptions[0]
         if isinstance(cause, WrongCall):
             _say(cause, sys.stderr)
