@@ -44,6 +44,14 @@ class Shell(unittest.TestCase):
                 self.assertEqual(r.returncode, code, r.stderr)
         self.assertEqual(self.run_cli('call', 'get_quota_status', YOUTUBE_CHANNEL_ID='wrong').returncode, 2)
 
+    def test_a_reader_that_left_changes_no_exit_code(self) -> None:
+        p = subprocess.Popen([sys.executable, '-m', 'youtube_studio_mcp.cli', 'tools'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             env=child_env(YTS_HOME=tmpdir('call-')))
+        assert p.stdout and p.stderr
+        p.stdout.close()
+        self.assertEqual((p.stderr.read(), p.wait(60)), (b'', 0))
+        p.stderr.close()
+
     def test_there_is_no_option_for_a_yes(self) -> None:
         self.assertEqual(self.run_cli('call', 'delete_video', '{"video_id": "abcdefghijk"}', '--owner-yes').returncode, 2)
 

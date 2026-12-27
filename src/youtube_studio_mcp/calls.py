@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 import anyio
 from jsonschema import Draft202012Validator
@@ -57,6 +58,15 @@ def _find(tools: list[Tool], name: str) -> Tool:
     raise WrongCall(f'no tool {name!r}: see the command tools')
 
 
+def _say(text: Any, stream: TextIO | None = None) -> None:
+    """A reader that left (`| head`) must not turn a change that was made into a failure."""
+    stream = stream or sys.stdout
+    try:
+        print(text, file=stream, flush=True)
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
+
+
 def printable(text: str) -> str:
     """The model writes titles, and a title must not redraw the question."""
     return ''.join(c if c.isprintable() else ' ' for c in text)
@@ -78,10 +88,10 @@ async def _show(name: str | None) -> int:
     async with Client(server.mcp) as client:
         tools = (await client.list_tools()).tools
     if name is None:
-        print('\n'.join(map(_signature, tools)))
+        _say('\n'.join(map(_signature, tools)))
     else:
         tool = _find(tools, name)
-        print(f'{tool.description}\n{json.dumps(tool.input_schema, ensure_ascii=False, indent=1)}')
+        _say(f'{tool.description}\n{json.dumps(tool.input_schema, ensure_ascii=False, indent=1)}')
     return 0
 
 
@@ -102,19 +112,18 @@ async def _run(cfg: Config, name: str, raw: str, said_yes: bool) -> int:
         hints = tool.annotations
         changes = not (hints and (hints.read_only_hint or hints.open_world_hint is False))
         cfg.ensure_home()
-        with alone(cfg.home / 'calls.lock', math.inf, lambda: print('waiting: another change of the channel is running', file=sys.stderr,
-                                                                    flush=True)) if changes else nullcontext():
+        with alone(cfg.home / 'calls.lock', math.inf, lambda: _say('waiting: another change of the channel is running', sys.stderr)) if changes else nullcontext():
             result = await client.call_tool(name, args)
     body = _body(result)
-    print(json.dumps(body, ensure_ascii=False, indent=1), flush=True)
+    _say(json.dumps(body, ensure_ascii=False, indent=1))
     if not all(answers):
-        print('not done, it needs the yes of the user: ' + ' / '.join(asked), file=sys.stderr)
+        _say('not done, it needs the yes of the user: ' + ' / '.join(asked), sys.stderr)
         return 4
     for question in asked:
-        print(f'the user said yes: {question}', file=sys.stderr)
+        _say(f'the user said yes: {question}', sys.stderr)
     policy = body.get('policy') if isinstance(body, dict) else None
     if policy and policy.get('verdict') != 'ALLOW':
-        print(f"not done, {policy.get('verdict')}: {policy.get('reason')}", file=sys.stderr)
+        _say(f"not done, {policy.get('verdict')}: {policy.get('reason')}", sys.stderr)
         return 4
     return int(bool(result.is_error))
 
@@ -128,9 +137,9 @@ def _finish(work: Any, *args: Any) -> int:
         while isinstance(cause, BaseExceptionGroup):
             cause = cause.exceptions[0]
         if isinstance(cause, WrongCall):
-            print(cause, file=sys.stderr)
+            _say(cause, sys.stderr)
             return 2
-        print(f'the server broke: {cause!r}', file=sys.stderr)
+        _say(f'the server broke: {cause!r}', sys.stderr)
         return 3
 
 
