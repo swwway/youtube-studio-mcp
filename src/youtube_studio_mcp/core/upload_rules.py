@@ -1,7 +1,6 @@
 """Checks before a video file goes to the channel (YouTube's limits + this server's policy). Pure: facts in, problems out.
 
-Why Studio and not the API: videos uploaded with videos.insert from an unaudited API project (created after 28 July
-2020) are locked to private, so an unlisted link is impossible that way.
+videos.insert makes a video PUBLIC when the request names no visibility, so there is no default for it anywhere here.
 """
 from __future__ import annotations
 

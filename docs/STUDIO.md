@@ -65,7 +65,8 @@ with `set_video_chapters` once processing is over.
 
 ## Upload
 
-`studio_upload_video` exists because videos uploaded through the API by an unaudited project are locked to private. It
+Use `upload_video`: it goes through the API and needs no browser. `studio_upload_video` is from the time when YouTube locked API
+uploads of unaudited projects to private (until 2 November 2026) and stays for the case that the API refuses. It
 uploads as unlisted or private only, and there is no rehearsal: choosing the file already creates a private draft. The
 file has to be readable at the same path on the machine where Chrome runs. It marks the video as **not made for kids**;
 if yours is, change that in Studio.

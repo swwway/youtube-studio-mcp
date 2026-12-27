@@ -4,7 +4,8 @@ MCP server (stdio, Python) for one YouTube channel. Public repository, MIT.
 
 ## Layout
 
-- `src/youtube_studio_mcp/server.py` — tool definitions; `cli.py` — `serve`, `auth-init`, `auth-finish`, `status`, `whoami`, `approve`
+- `src/youtube_studio_mcp/server.py` — tool definitions; `cli.py` — `serve`, `auth-init`, `auth-finish`, `status`, `whoami`, `approve`, `tools`, `call`;
+  `calls.py` — the last two: the server inside this process, exit codes
 - `core/` — config, policy gate, SQLite store, lock between processes, chapters and SEO rules (no network)
 - `api_layer/` — OAuth and the YouTube Data / Analytics client
 - `studio_browser/` — optional Studio Editor layer over CDP; `preview.py` measures the clock of a video, `find.py` finds moments
@@ -32,7 +33,10 @@ tests, makes the GitHub release with the `.mcpb` and publishes the card to the M
 - Every new Data API method gets its price in `DATA_COST`; a test checks this.
 - Read-modify-write starts from `_base()`, not `get_video()`: YouTube serves stale reads for minutes after a write. It ends
   in `_update()`, which remembers the write even when its answer is lost.
-- We do not retry an insert: without an answer it may have been done. (httplib2 still sends it once more when the
+- The privacy of an upload has no default at any level: `videos.insert` without it makes the video public.
+- An upload goes on after a break only through `next_chunk()` of the same request. «May be on the channel» is said from the last piece on.
+- `call` has no option that says yes for the user. `cli.main(said_yes=True)` is for a wrapper that has asked them.
+- We do not retry any other insert: without an answer it may have been done. (httplib2 still sends it once more when the
   connection breaks before the first byte of the answer.)
 - A rollback puts back only what its edit changed (`Snapshot.restores`). A snapshot exists only for an edit that can be
   undone: not after a refusal, a Studio save, or a request that changed neither text nor visibility.

@@ -10,7 +10,8 @@ It is built around one worry: an agent should not be able to publish, delete or 
 - **Going public takes a human.** A dry run returns a single-use preview token, and with it the server asks you in a
   dialog. If your MCP client has no dialogs, the server refuses and gives you a command to run in your own terminal: it
   shows the question and waits for your `yes`. The model's word is not enough. The same goes for the rest that cannot be undone
-  here: a new thumbnail, new captions, a save in Studio. Videos longer than 3 minutes stay unlisted or private unless you turn
+  here: a new thumbnail, new captions, a save in Studio. An upload is unlisted or private, and the call has to say which: YouTube
+  itself makes a video public when nothing is said. Videos longer than 3 minutes stay unlisted or private unless you turn
   that rule off.
 - **Edits can be undone.** The previous title, description, tags, category, languages and visibility go into a local SQLite
   file first, and the edit returns a `snapshot_id`. `rollback_video_metadata` takes it and puts back only what that edit
@@ -63,11 +64,29 @@ set up by you. Steps 1 and 2 stay the same. The commands of step 2 then run with
 |---|---|
 | Read | `list_videos`, `get_video_details`, `list_captions`, `get_video_transcript`, `list_comments`, `list_playlists`, `get_quota_status` |
 | Analytics | `get_channel_analytics`, `get_video_analytics` (retention mapped to chapters), `get_analytics_breakdown`, `audit_video_seo` |
+| Upload | `upload_video`: a file from your disk, through the API, unlisted or private |
 | Edit | `update_video_metadata`, `set_video_chapters`, `upload_thumbnail`, `upload_caption`, `set_video_visibility`, `create_playlist`, `add_video_to_playlist` |
 | Undo | `list_snapshots`, `rollback_video_metadata` |
 | Blocked | `delete_video` always answers with a refusal, so the model gets a clear reason |
 
 Most edit tools take `dry_run=true` and show what would change.
+
+`upload_video` goes on by itself after a broken connection, in the same upload, and reads the privacy back from YouTube when the
+file has arrived. A video up to 3 minutes long takes a custom thumbnail only after YouTube has processed it; the server checks this.
+
+### From a terminal
+
+The same tools with the same rules, one call at a time:
+
+```bash
+youtube-studio-mcp tools                 # all tools, * marks a required argument
+youtube-studio-mcp tools upload_video    # one tool in full
+youtube-studio-mcp call upload_video '{"file_path": "/videos/a.mp4", "title": "A", "privacy": "unlisted"}'
+```
+
+`@file.json` in place of the JSON reads it from a file. What cannot be undone asks you right there and is refused when there is no
+terminal. Exit codes: 0 the tool answered, 1 it failed, 2 a wrong call, 3 the server broke, 4 refused. 0 does not mean «done»: read the
+answer.
 
 ### Optional: editing video files
 

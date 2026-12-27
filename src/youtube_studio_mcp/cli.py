@@ -6,6 +6,9 @@
   youtube-studio-mcp status                             OAuth, quota, configured channel — no network
   youtube-studio-mcp whoami                             channel the token is authorized for (1 quota unit)
   youtube-studio-mcp approve TOKEN                      your yes to a change, when the MCP client cannot ask you itself
+  youtube-studio-mcp tools [TOOL]                       the tools and their arguments (* required); one tool in full
+  youtube-studio-mcp call TOOL '{"json": "arguments"}'  one tool call, or @file.json; what cannot be undone asks you here
+                                                        exit code: 0 answered, 1 failed, 2 wrong call, 3 server broke, 4 refused
 """
 from __future__ import annotations
 
@@ -18,7 +21,9 @@ from youtube_studio_mcp.api_layer import oauth
 from youtube_studio_mcp.core.config import ConfigError, load_config
 
 
-def main() -> int:
+def main(said_yes: bool = False) -> int:
+    """`said_yes` is for a program that has already asked the user about this very call. There is no option for it: an agent
+    with a shell would put it in by itself."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
     sub.add_parser('serve')
@@ -29,6 +34,10 @@ def main() -> int:
     sub.add_parser('status')
     sub.add_parser('whoami')
     sub.add_parser('approve').add_argument('token')
+    sub.add_parser('tools').add_argument('tool', nargs='?')
+    ca = sub.add_parser('call')
+    ca.add_argument('tool')
+    ca.add_argument('arguments', nargs='?', default='{}')
     a = ap.parse_args()
 
     if a.cmd == 'serve':
@@ -36,7 +45,13 @@ def main() -> int:
         serve()
         return 0
     try:
+        if a.cmd == 'tools':
+            from youtube_studio_mcp.calls import show_tools
+            return show_tools(a.tool)
         cfg = load_config()
+        if a.cmd == 'call':
+            from youtube_studio_mcp.calls import call
+            return call(cfg, a.tool, a.arguments, said_yes)
         cfg.ensure_home()
         if a.cmd == 'auth-init':
             if a.client_secret:

@@ -16,7 +16,7 @@ from youtube_studio_mcp.server import FILE_TOOLS, STUDIO_TOOLS
 API_TOOLS = {
     'get_quota_status', 'list_videos', 'get_video_details', 'get_channel_analytics', 'get_video_analytics',
     'audit_video_seo', 'list_captions', 'get_video_transcript', 'list_comments', 'list_playlists', 'update_video_metadata', 'set_video_chapters',
-    'upload_thumbnail', 'upload_caption', 'set_video_visibility', 'create_playlist', 'add_video_to_playlist',
+    'upload_video', 'upload_thumbnail', 'upload_caption', 'set_video_visibility', 'create_playlist', 'add_video_to_playlist',
     'delete_video', 'list_snapshots', 'rollback_video_metadata', 'get_analytics_breakdown',
 }
 
@@ -73,7 +73,7 @@ class StdioSmoke(unittest.TestCase):
     def test_client_learns_which_tools_write_and_which_have_no_undo(self) -> None:
         tools = self.tools(YTS_ENABLE_STUDIO='1', YTS_ENABLE_EDITING='1')
         no_undo = {'set_video_visibility', 'rollback_video_metadata', 'studio_apply_editor_changes', 'upload_thumbnail',
-                   'upload_caption', 'studio_upload_video'}
+                   'upload_caption', 'upload_video', 'studio_upload_video'}
         self.assertEqual({n for n, a in tools.items() if a.destructive_hint}, no_undo)
         self.assertEqual({n for n, a in tools.items() if not a.read_only_hint}, no_undo | {
             'update_video_metadata', 'set_video_chapters', 'create_playlist', 'add_video_to_playlist', 'file_render', 'file_render_status'})

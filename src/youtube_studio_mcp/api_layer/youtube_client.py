@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from http.client import HTTPException
@@ -21,10 +21,11 @@ from youtube_studio_mcp.core.timing import fmt_ms, parse_ms
 from youtube_studio_mcp.core.seo import (audit, extract_chapters, fmt_ts, parse_duration, parse_srt, parse_ts,
                                          replace_chapters, validate_chapters, validate_snippet)
 from youtube_studio_mcp.core.store import Store
+from youtube_studio_mcp.core.upload_rules import norm_title, upload_problems
 
 DATA_COST = {
     'channels.list': 1, 'videos.list': 1, 'playlistItems.list': 1, 'playlists.list': 1,
-    'videos.update': 50, 'thumbnails.set': 50, 'captions.list': 50, 'captions.insert': 400,
+    'videos.insert': 0, 'videos.update': 50, 'thumbnails.set': 50, 'captions.list': 50, 'captions.insert': 400,
     'captions.download': 200, 'playlists.insert': 50, 'playlistItems.insert': 50, 'commentThreads.list': 1,
 }
 # a method missing here is charged 1 unit; tests check that every _exec method is listed
@@ -54,6 +55,8 @@ BREAKDOWNS: dict[str, dict[str, Any]] = {
 } | {name: {'dimensions': 'insightTrafficSourceDetail', 'filters': f'insightTrafficSourceType=={source}', 'metrics': _WATCH,
             'sort': '-views', 'maxResults': 25}
      for name, source in (('search_terms', 'YT_SEARCH'), ('external_sites', 'EXT_URL'), ('suggested_by', 'RELATED_VIDEO'))}
+UPLOAD_CHUNK = 16 * 1024 * 1024  # YouTube takes multiples of 256 KiB
+UPLOAD_PAUSES_S = (2, 5, 15, 30, 60)
 IMAGE_MAGIC = (b'\xff\xd8\xff', b'\x89PNG\r\n\x1a\n')
 
 
@@ -78,6 +81,7 @@ def _http_error(e: Exception) -> str:
         'quotaExceeded': 'Google says the daily quota is used up; it resets at midnight Pacific Time',
         'forbidden': 'the token may lack rights for this action (wrong channel/Brand account?)',
         'videoNotFound': 'no such video on this channel',
+        'uploadLimitExceeded': 'the channel has reached its own upload limit: try again tomorrow',
     }.get(reason, '')
     return f'YouTube API {status} {reason}: {msg}' + (f' — {hint}' if hint else '')
 
@@ -87,6 +91,11 @@ def _lost(e: Exception) -> bool:
     if status := getattr(getattr(e, 'resp', None), 'status', None):
         return int(status) >= 500
     return isinstance(e, (OSError, HTTPException)) or type(e).__module__.startswith('httplib2')
+
+
+def _transport(e: Exception) -> bool:
+    """Broken off, or the sign-in could not be renewed for the same reason."""
+    return _lost(e) or type(e).__name__ == 'TransportError'
 
 
 def _rows(resp: dict[str, Any]) -> list[dict[str, Any]]:
@@ -441,6 +450,94 @@ class YouTubeClient:
         return {'changed': True, 'video_id': video_id, 'snapshot_id': snap,
                 'link': f'https://youtu.be/{video_id}'} | change | (SENT_AGAIN if not snap and 'status' in unsettled else {})
 
+    # ---- upload ----
+    def channel_titles(self) -> list[str]:
+        titles, tok = [], None
+        while True:
+            page = self.list_videos(limit=50, page_token=tok, fresh=True)
+            titles += [v['title'] for v in page['videos']]
+            if not (tok := page.get('next_page_token')):
+                return titles
+
+    def _upload_mark(self, title: str) -> str:
+        return self._key(f'upload:{norm_title(title)}')
+
+    def plan_upload(self, file_path: str, title: str, privacy: str, description: str = '') -> dict[str, Any]:
+        self.my_channel()
+        if not Path(file_path).is_absolute():
+            raise ValueError('file_path must be absolute')
+        path = Path(file_path).resolve()
+        if self.cfg.owns(path):
+            raise ValueError('refusing to upload a file from the credentials directory')
+        title, description = title.strip(), _tidy(description)
+        problems = upload_problems(path, title, privacy, self.channel_titles())
+        if any('duplicate' in p or 'is a separate step' in p for p in problems):
+            raise PolicyError(Decision(Verdict.BLOCK, '; '.join(problems)))
+        if problems := problems or validate_snippet(title, description, []):
+            raise ValueError('; '.join(problems))
+        if self.store.cache_get(self._upload_mark(title)):
+            raise PolicyError(Decision(Verdict.BLOCK, f'a file titled «{title}» was sent whole less than 15 min ago, and YouTube may '
+                                       'not list it yet: look at list_videos(fresh=true) before you send it again'))
+        self.store.ensure_upload()
+        return {'file': str(path), 'size_bytes': path.stat().st_size, 'title': title, 'privacy': privacy,
+                'description': description}
+
+    def send_video(self, plan: dict[str, Any], made_for_kids: bool, tick: Callable[[], None] = lambda: None) -> dict[str, Any]:
+        """The answer of YouTube to a file that arrived whole. `tick` is called before every piece and may raise to stop.
+        It takes minutes, so it does not share a connection with the other calls."""
+        from googleapiclient.http import MediaFileUpload
+        yt = self._service('youtube', 'v3') if self._creds else self.yt
+        media = MediaFileUpload(plan['file'], mimetype='application/octet-stream', chunksize=UPLOAD_CHUNK, resumable=True)
+        request = yt.videos().insert(part='snippet,status', media_body=media, body={
+            'snippet': {'title': plan['title'], 'description': plan['description']},
+            'status': {'privacyStatus': plan['privacy'], 'selfDeclaredMadeForKids': made_for_kids}})
+        mark, ok = self._upload_mark(plan['title']), False
+        try:
+            answer = self._send_pieces(request, plan['size_bytes'], tick,
+                                       lambda: self.store.cache_put(mark, True, RECENT_WRITE_TTL))
+            ok = True
+        except NoAnswer:
+            raise
+        except ApiError:
+            self.store.cache_drop(mark)
+            raise
+        finally:
+            self.store.charge('data', 'videos.insert', DATA_COST['videos.insert'], ok=ok)
+            self.store.cache_invalidate('list:')
+        return answer
+
+    @staticmethod
+    def _send_pieces(request: Any, size: int, tick: Callable[[], None], last: Callable[[], None]) -> dict[str, Any]:
+        """After a break the library asks YouTube how much has arrived and goes on from there, in the same upload: no second
+        video. There is a video only after the last piece, so only from then on a missing answer leaves a doubt."""
+        failures, ended, doubt = 0, False, False
+        while True:
+            tick()
+            before = request.resumable_progress
+            if not ended and before + UPLOAD_CHUNK >= size:
+                ended = True
+                last()
+            try:
+                _, answer = request.next_chunk()
+                if answer:
+                    return answer
+                if request.resumable_progress > before:
+                    failures = 0
+                    continue
+                text = 'YouTube takes no more of the file'
+            except Exception as e:
+                text = _http_error(e) if hasattr(e, 'resp') else f'no answer from YouTube ({type(e).__name__}: {e})'
+                doubt = doubt or ended and _transport(e)
+                if not _transport(e):
+                    failures = len(UPLOAD_PAUSES_S)
+            if failures == len(UPLOAD_PAUSES_S):
+                if doubt:
+                    raise NoAnswer(f'{text}. The whole file was sent, so the video may be on the channel: look at '
+                                   'list_videos(fresh=true) before you repeat it')
+                raise ApiError(f'{text}. The upload did not finish: there is no new video on the channel')
+            time.sleep(UPLOAD_PAUSES_S[failures])
+            failures += 1
+
     def thumbnail_file(self, path: str) -> Path:
         p = _check_upload_file(path, ('.jpg', '.jpeg', '.png'), 2 * 1024 * 1024, self.cfg)
         if not p.read_bytes()[:8].startswith(IMAGE_MAGIC):
@@ -450,9 +547,25 @@ class YouTubeClient:
     def caption_file(self, path: str) -> Path:
         return _check_upload_file(path, ('.srt', '.vtt', '.sbv'), 10 * 1024 * 1024, self.cfg)
 
+    def check_cover_time(self, v: dict[str, Any]) -> None:
+        """YouTube keeps a cover of a Short only if it comes after processing. While the length is unknown, any video may turn
+        out to be a Short."""
+        f = self.facts(v)
+        if f.duration_s and not f.is_short or v['snippet'].get('liveBroadcastContent') in ('live', 'upcoming'):
+            return
+        items = self._exec('videos.list', self.yt.videos().list(part='processingDetails', id=v['id'])).get('items') or [{}]
+        state = items[0].get('processingDetails', {}).get('processingStatus')
+        # Some time after processing YouTube forgets its details and answers «terminated»
+        if state == 'succeeded' or state in (None, 'terminated') and v['status'].get('uploadStatus') == 'processed':
+            return
+        raise ValueError(f'YouTube has not finished processing this video ({state or v["status"].get("uploadStatus")}), and a Short '
+                         'may lose a cover set before that. Nothing was uploaded: try again when it is ready')
+
     def upload_thumbnail(self, video_id: str, path: str, *, dry_run: bool = False) -> dict[str, Any]:
         p = self.thumbnail_file(path)
-        self._require(self.gate.check_edit(self.facts(self.get_video(video_id, fresh=True))))
+        v = self.get_video(video_id, fresh=True)
+        self._require(self.gate.check_edit(self.facts(v)))
+        self.check_cover_time(v)
         if dry_run:
             return {'dry_run': True, 'video_id': video_id, 'file': str(p), 'bytes': p.stat().st_size,
                     'quota_cost': DATA_COST['thumbnails.set']}

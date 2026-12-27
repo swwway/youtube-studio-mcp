@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 PACIFIC = ZoneInfo('America/Los_Angeles')  # YouTube Data API quota resets at midnight Pacific Time
 PREVIEW_TTL_S = 30 * 60
+UPLOADS_PER_DAY = 100  # videos.insert has a daily limit of its own and takes no units of the common budget
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -127,6 +128,14 @@ class Store:
             raise QuotaExceeded(f'daily Data API budget {self.daily_quota} would be exceeded '
                                 f'(used {self.used("data")}, need {units}); resets at midnight Pacific Time')
 
+    def uploads_used(self) -> int:
+        return int(self.db.execute("SELECT COUNT(*) FROM quota_ledger WHERE day_pt = ? AND method = 'videos.insert'",
+                                   (self.day_pt(),)).fetchone()[0])
+
+    def ensure_upload(self) -> None:
+        if self.uploads_used() >= UPLOADS_PER_DAY:
+            raise QuotaExceeded(f'{UPLOADS_PER_DAY} uploads through the API today: YouTube takes no more until midnight Pacific Time')
+
     def charge(self, api: str, method: str, units: int, ok: bool = True) -> None:
         self.db.execute('INSERT INTO quota_ledger(day_pt, ts, api, method, units, ok) VALUES (?, ?, ?, ?, ?, ?)',
                         (self.day_pt(), _now_iso(), api, method, units, int(ok)))
@@ -138,6 +147,7 @@ class Store:
         used = self.used('data', day)
         return {'day_pacific': day, 'data_api_used': used, 'data_api_budget': self.daily_quota,
                 'data_api_remaining': max(self.daily_quota - used, 0), 'analytics_queries': self.used('analytics', day),
+                'uploads_used': self.uploads_used(), 'uploads_limit': UPLOADS_PER_DAY,
                 'by_method': [{'api': r['api'], 'method': r['method'], 'calls': r['n'], 'units': r['u']} for r in rows]}
 
     # ---- read cache ----
@@ -150,6 +160,9 @@ class Store:
     def cache_put(self, key: str, value: Any, ttl_s: int) -> None:
         self.db.execute('INSERT OR REPLACE INTO read_cache(key, value, expires_at) VALUES (?, ?, ?)',
                         (key, json.dumps(value, ensure_ascii=False), time.time() + ttl_s))
+
+    def cache_drop(self, key: str) -> None:
+        self.db.execute('DELETE FROM read_cache WHERE key = ?', (key,))
 
     def cache_invalidate(self, prefix: str) -> None:
         self.db.execute("DELETE FROM read_cache WHERE key LIKE ? ESCAPE '\\'",

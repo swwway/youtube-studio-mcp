@@ -38,6 +38,7 @@ class Rules(unittest.TestCase):
 class OwnFiles(unittest.TestCase):
     """Nothing from the credentials directory is uploaded, and a link is judged by the file it leads to."""
     TOOLS = (('studio_upload_video', 'file_path', '.mp4', {'title': 'Episode 14', 'dry_run': True}),
+             ('upload_video', 'file_path', '.mp4', {'title': 'Episode 14', 'privacy': 'private', 'dry_run': True}),
              ('upload_thumbnail', 'image_path', '.png', {'video_id': 'episodevid1', 'dry_run': True}),
              ('upload_caption', 'file_path', '.srt', {'video_id': 'episodevid1', 'language': 'en', 'dry_run': True}))
 
@@ -52,7 +53,7 @@ class OwnFiles(unittest.TestCase):
             c.cfg.token_path.write_text('{}')
             note = outside / 'note.txt'
             note.write_text('text')
-            links = [outside / f'link-{i}{suffix}' for i in range(3)]
+            links = [outside / f'{tool}-{i}{suffix}' for i in range(3)]
             for link, target in zip(links, (inside, c.cfg.token_path, note)):
                 link.symlink_to(target)
             for path in (inside, *links):
